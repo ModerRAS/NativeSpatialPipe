@@ -273,7 +273,7 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::PacketTiming;
+    use crate::time::{NS_PER_MS, PacketTiming};
 
     const HZ_48K: u32 = 48_000;
 
@@ -374,13 +374,9 @@ mod tests {
         let cases = [
             (48_000, 1_000, 8, Encoding::L24, 12 + 48 * 8 * 3),
             (48_000, 1_000, 8, Encoding::L16, 12 + 48 * 8 * 2),
-            (48_000, 125, 8, Encoding::L24, 12 + 6 * 8 * 3),
-            (48_000, 125, 64, Encoding::L24, 12 + 6 * 64 * 3),
-            (192_000, 125, 8, Encoding::L24, 12 + 24 * 8 * 3),
-            (192_000, 125, 8, Encoding::L16, 12 + 24 * 8 * 2),
-            (192_000, 125, 16, Encoding::L24, 12 + 24 * 16 * 3),
-            (96_000, 1_000, 4, Encoding::L24, 12 + 96 * 4 * 3),
-            (44_100, 1_000, 8, Encoding::L16, 12 + 48 * 8 * 2),
+            // 4 ms carries only 2 channels of L24 inside the 1440-byte budget.
+            (48_000, 4_000, 2, Encoding::L24, 12 + 192 * 2 * 3),
+            (48_000, 4_000, 2, Encoding::L16, 12 + 192 * 2 * 2),
         ];
         for (rate, ptime, channels, encoding, expected) in cases {
             let timing = PacketTiming::new(rate, ptime).unwrap();
@@ -546,13 +542,13 @@ mod tests {
     }
 
     #[test]
-    fn grid_uses_the_exact_rational_period_at_44k1_and_125us() {
-        let timing = PacketTiming::new(44_100, 1_000).unwrap();
+    fn grid_uses_the_exact_rational_period_and_wraps_timestamps() {
+        // 1 ms slots sit exactly 1e6 ns apart and timestamps step by 48.
+        let timing = PacketTiming::new(48_000, 1_000).unwrap();
         let mut grid = Grid::new(timing);
         assert!(grid.due(0, 8).is_none());
-        // 918.75 packets/s: slot 918 starts at 918 * 48e9 / 44100 ns.
         let deadline = timing.deadline(918);
-        assert_eq!(deadline, 918 * i128::from(48u32) * 1_000_000_000 / 44_100);
+        assert_eq!(deadline, 918 * NS_PER_MS);
         let batch = grid.due(deadline, 2_000).unwrap();
         assert_eq!(batch.first_slot, 1);
         assert_eq!(batch.slots, 918);
@@ -560,27 +556,18 @@ mod tests {
         let stamps: Vec<u32> = batch.slot_range().map(|slot| timing.timestamp(slot)).collect();
         assert_eq!(stamps[0], 48);
         assert_eq!(stamps[917], 918 * 48);
-        // Timestamps advance by exactly 48 samples per packet and wrap at 2^32.
-        let hour = 3600 * 44_100 / 48;
-        assert_eq!(timing.timestamp(hour + 1).wrapping_sub(timing.timestamp(hour)), 48);
-        // The 44.1 kHz RTP clock wraps about every 27.05 h; the step across
-        // the wrap is still exactly 48 samples in wrapping arithmetic.
+        // The wrap at 2^32 keeps the 48-sample step in wrapping arithmetic.
         let wrap_slot = 89_478_485_i128; // floor(2^32 / 48)
-        assert_eq!(
-            timing
-                .timestamp(wrap_slot + 1)
-                .wrapping_sub(timing.timestamp(wrap_slot)),
-            48
-        );
+        assert_eq!(timing.timestamp(wrap_slot + 1).wrapping_sub(timing.timestamp(wrap_slot)), 48);
 
-        let fast = PacketTiming::new(48_000, 125).unwrap();
-        let mut grid = Grid::new(fast);
+        // 4 ms slots sit exactly 4e6 ns apart and timestamps step by 192.
+        let slow = PacketTiming::new(48_000, 4_000).unwrap();
+        let mut grid = Grid::new(slow);
         assert!(grid.due(0, 8).is_none());
-        let batch = grid.due(3 * 125_000, 8).unwrap();
+        let batch = grid.due(3 * 4 * NS_PER_MS, 8).unwrap();
         assert_eq!(batch.slot_range().collect::<Vec<_>>(), [1, 2, 3]);
-        // The wake is two packet periods late relative to slot 1.
-        assert_eq!(batch.wake_late_ns, 2 * 125_000);
-        assert_eq!(grid.next_ns(), 4 * 125_000);
+        assert_eq!(batch.wake_late_ns, 2 * 4 * NS_PER_MS);
+        assert_eq!(grid.next_ns(), 4 * 4 * NS_PER_MS);
     }
 
     #[test]

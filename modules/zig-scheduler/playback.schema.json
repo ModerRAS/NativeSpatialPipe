@@ -536,44 +536,30 @@
           "type": "integer",
           "enum": [48000],
           "default": 48000,
-          "description": "RTP sampling rate / media-clock rate. 48 kHz only: the renderer path feeds 48 kHz PCM and does not resample, so the scheduler rejects other rates until processingConfig() carries a rate. The module itself can carry 44.1/88.2/96/176.4/192 kHz; those stay disabled in the UI."
+          "description": "RTP sampling rate / media-clock rate. 48 kHz only: AES67 mandates it and the renderer path does not resample. Other rates are rejected at prepare()."
         },
         "ptimeUs": {
           "type": "integer",
-          "enum": [125, 250, 333, 500, 1000, 2000, 4000],
+          "enum": [1000, 4000],
           "default": 1000,
-          "description": "Packet time in microseconds. The 1 ms profile carries 48 samples at both 48 kHz and 44.1 kHz (AES67-2023 sec 7.2.1 line 1473-1476); other rows follow Table 2 (6/12/16/24/96/192 samples at 1FS). The 44.1 kHz 1 ms packet lasts 1.088 ms (SDP a=ptime:1.09, 918.75 pps)."
+          "description": "Packet time in microseconds: the 1 ms media profile (48 samples) or the optional 4 ms row (192 samples), AES67-2023 Table 2. 125/250/333/500/2000 us were removed: no verified receiver and extra unit conversions."
         },
         "codec": {
           "enum": ["L16", "L24"],
-          "description": "Linear PCM encoding. Omitted selects L16 for the 44.1 kHz family (AES67-2023 sec 7.1 line 1423-1424) and L24 otherwise. 16-bit is 2 bytes/sample, 24-bit 3 bytes/sample, both big-endian per RFC 3551/RFC 3190."
+          "description": "Linear PCM encoding. Omitted selects L24, the production encoding; L16 stays selectable. 16-bit is 2 bytes/sample, 24-bit 3 bytes/sample, both big-endian per RFC 3551/RFC 3190."
         },
-        "flowMode": {
-          "enum": ["standard", "extension"],
-          "default": "standard",
-          "description": "standard (default) keeps the AES67 media profile: at most 8 channels per flow, with every flow still checked against the 1440-byte RTP payload limit; 16ch = 2 x 8ch, 64ch = 8 x 8ch (a layout whose standard split needs more than 8 flows or exceeds 1440 B per flow is rejected). extension packs to the payload limit instead: max_ch_per_flow = floor(1440 / (samples x bytes)) and flow_count = ceil(total_ch / max_ch_per_flow), so a single 16ch flow is used when it fits (48k/250us/16ch L24 = 576 B, 48k/125us/16ch L24 = 288 B, 192k/125us/16ch L24 = 1152 B) and only oversized payloads split. Extension flows wider than 8 channels are a product EXTENSION, not AES67 conformance; use standard for third-party interop."
-        },
-        "portPolicy": {
-          "enum": ["strict", "explicit"],
-          "default": "strict",
-          "description": "strict requires the standard shared RTP port 5004 for every flow and rejects divergent per-flow ports; redundant legs use 5006 (primary + 2). explicit allows even per-flow ports for migration/lab use. Legacy FLP01 sender ports 5010/5012 must migrate to 5004 with unique multicast groups."
-        },
-        "redundant": {
-          "type": "boolean",
-          "default": false,
-          "description": "ST 2022-7 duplicate legs on primary port + 2 (5006 when primary is 5004). Tier 2/optional."
-        },
+
         "basePort": {
           "type": "integer",
           "minimum": 1024,
           "maximum": 65534,
           "default": 5004,
-          "description": "Even base RTP port for derived flows; strict mode requires every flow to use it."
+          "description": "Even base RTP port. Multicast: every flow uses it (flows differ by group). Unicast: flow k uses base + 2k (5004, 5006, ...; odd neighbours are RTCP)."
         },
         "groupBase": {
           "type": "string",
           "default": "",
-          "description": "Base class-D multicast group used by derived planning (flow k = base + k, AES67 sec 6.1.3). Required when flows are omitted."
+          "description": "Base class-D multicast group (flow k = base + k, AES67 sec 6.1.3) or the unicast destination. Required when flows are omitted."
         },
         "sapAddress": {
           "type": "string",
@@ -646,21 +632,21 @@
           "type": "integer",
           "minimum": 8,
           "maximum": 1024,
-          "default": 64,
-          "description": "Bounded sender ring in 1 ms packets; oldest audio is dropped if the owner falls behind."
+          "default": 30,
+          "description": "Deprecated and ignored: the sender now fixes the ring at 30 ms (a 2-packet high-water mark re-anchors, so latency never accumulates). Accepted so older playback.json files still load."
         },
         "prebufferFrames": {
           "type": "integer",
           "minimum": 48,
           "maximum": 48000,
-          "default": 480,
-          "description": "Frames buffered before the session leaves the waiting state; must fit inside ringPackets."
+          "default": 48,
+          "description": "Deprecated and ignored: the sender now fixes the prebuffer at one packet (48 frames at 1 ms, 192 at 4 ms). It only gates silence versus real audio, so it adds no latency."
         },
         "flows": {
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
-          "description": "Optional explicit flows. When omitted, flowMode derives the plan and groupBase supplies the base class-D group (flow k = base + k). When present, 1-8 flows carry contiguous channelOffset covering the layout exactly; one unique destination per flow (two multicast flows may never share a group). standard keeps 1-8 channels per flow (16ch = 2 x 8ch; the current product maximum is 16 channels); extension packs each flow to the 1440-byte payload limit and may use a single 16ch flow as an EXTENSION. Every flow uses the standard RTP port 5004 in strict policy; ST 2022-7 redundant legs use 5006. Legacy per-flow ports 5010/5012 are rejected and must migrate to 5004 + unique groups.",
+          "description": "Optional explicit flows. When omitted, groupBase derives the plan: flow k = base + k group on port 5004 for multicast, or base + 2k ports on one unicast destination (flow k = base + k). When present, 1-8 flows carry contiguous channelOffset covering the layout exactly; one unique destination per flow (two multicast flows may never share a group). standard keeps 1-8 channels per flow (16ch = 2 x 8ch; the current product maximum is 16 channels); extension packs each flow to the 1440-byte payload limit and may use a single 16ch flow as an EXTENSION. Every flow uses the standard RTP port 5004 in strict policy; ST 2022-7 redundant legs use 5006. Legacy per-flow ports 5010/5012 are rejected and must migrate to 5004 + unique groups.",
           "items": {
             "type": "object",
             "additionalProperties": false,

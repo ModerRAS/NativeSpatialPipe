@@ -133,7 +133,6 @@ fn media_block(
     timing: PacketTiming,
     reference: Option<Reference>,
     port: u16,
-    mid: Option<u8>,
     channel_order: Option<&str>,
 ) {
     let flow = &output.flow;
@@ -189,14 +188,10 @@ fn media_block(
         }
         None => {}
     }
-    if let Some(mid) = mid {
-        let _ = write!(s, "a=mid:{mid}\r\n");
-    }
+
 }
 
-/// Serializes one RTP flow as one v=0 session. With ST 2022-7 redundancy the
-/// session carries two media sections (primary and secondary port) under
-/// a=group:DUP, matching the daemon source layout. Every media section carries
+/// Serializes one RTP flow as one v=0 session. Every media section carries
 /// i= with the device name and flow index, plus a=fmtp:<pt> channel-order
 /// when the flow's exact label sequence identifies the ST 2110-30 group.
 #[allow(clippy::too_many_arguments)]
@@ -209,7 +204,6 @@ pub fn describe(
     session_id: u64,
     version: u64,
     timing: PacketTiming,
-    secondary_port: Option<u16>,
 ) -> String {
     let flow = &output.flow;
     let dest = flow.destination.ip();
@@ -224,9 +218,6 @@ pub fn describe(
         let _ = write!(s, "/{}", flow.ttl);
     }
     s.push_str("\r\nt=0 0\r\n");
-    if secondary_port.is_some() {
-        s.push_str("a=group:DUP 1 2\r\n");
-    }
     let labels = &labels[flow.offset..flow.offset + flow.channels];
     let order = channel_order(labels);
     media_block(
@@ -237,22 +228,8 @@ pub fn describe(
         timing,
         reference,
         flow.destination.port(),
-        secondary_port.map(|_| 1),
         order.as_deref(),
     );
-    if let Some(secondary) = secondary_port {
-        media_block(
-            &mut s,
-            name,
-            index,
-            output,
-            timing,
-            reference,
-            secondary,
-            Some(2),
-            order.as_deref(),
-        );
-    }
     let _ = write!(
         s,
         "a=comment:channel-labels={}\r\na=comment:flow={index}\r\na=comment:channel-offset={}\r\n",
@@ -369,7 +346,7 @@ mod tests {
         let timing = PacketTiming::new(48_000, 1_000).unwrap();
         let output = output(5004, 2, Encoding::L24, false);
         let labels = ["other".to_owned(), "FL".to_owned(), "FR".to_owned()];
-        let unlocked = describe("test", &output, 0, &labels, None, 15, 1, timing, None);
+        let unlocked = describe("test", &output, 0, &labels, None, 15, 1, timing);
         assert!(!unlocked.contains("a=ts-refclk:"));
         assert!(!unlocked.contains("a=clock-domain:"));
         let s = describe(
@@ -381,7 +358,6 @@ mod tests {
             15,
             1,
             timing,
-            None,
         );
         assert_eq!(s.matches("v=0\r\n").count(), 1);
         assert!(s.contains("m=audio 5004 RTP/AVP 110\r\ni=test flow0 IN/2\r\n"));
@@ -410,39 +386,8 @@ mod tests {
         let cases = [
             (48_000, 1_000, Encoding::L24, 8, "L24/48000/8", "1", "48"),
             (48_000, 1_000, Encoding::L16, 8, "L16/48000/8", "1", "48"),
-            (48_000, 125, Encoding::L24, 8, "L24/48000/8", "0.125", "6"),
-            (48_000, 250, Encoding::L24, 8, "L24/48000/8", "0.25", "12"),
-            (48_000, 500, Encoding::L24, 8, "L24/48000/8", "0.5", "24"),
-            (48_000, 2_000, Encoding::L24, 8, "L24/48000/8", "2", "96"),
             (48_000, 4_000, Encoding::L24, 8, "L24/48000/8", "4", "192"),
-            (
-                48_000,
-                333,
-                Encoding::L24,
-                8,
-                "L24/48000/8",
-                "0.333",
-                "16",
-            ),
-            (44_100, 333, Encoding::L16, 8, "L16/44100/8", "0.36", "16"),
-            (44_100, 1_000, Encoding::L16, 8, "L16/44100/8", "1.09", "48"),
-            (
-                44_100,
-                4_000,
-                Encoding::L16,
-                8,
-                "L16/44100/8",
-                "4.35",
-                "192",
-            ),
-            (96_000, 1_000, Encoding::L24, 8, "L24/96000/8", "1", "96"),
-            (96_000, 125, Encoding::L24, 8, "L24/96000/8", "0.125", "12"),
-            (192_000, 125, Encoding::L24, 16, "L24/192000/16", "0.125", "24"),
-            // Extension mode single-flow 16ch at short packet times: rtpmap
-            // carries the actual channel count and ptime the actual duration.
-            (48_000, 125, Encoding::L24, 16, "L24/48000/16", "0.125", "6"),
-            (48_000, 250, Encoding::L24, 16, "L24/48000/16", "0.25", "12"),
-            (192_000, 1_000, Encoding::L16, 2, "L16/192000/2", "1", "192"),
+            (48_000, 4_000, Encoding::L16, 2, "L16/48000/2", "4", "192"),
         ];
         for (rate, ptime, encoding, channels, rtpmap, ptime_text, framecount) in cases {
             let timing = PacketTiming::new(rate, ptime).unwrap();
@@ -456,7 +401,6 @@ mod tests {
                 1,
                 1,
                 timing,
-                None,
             );
             assert!(
                 s.contains(&format!("a=rtpmap:110 {rtpmap}\r\n")),
@@ -473,29 +417,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn redundant_session_duplicates_media_under_group_dup() {
-        let timing = PacketTiming::new(48_000, 1_000).unwrap();
-        let output = output(5004, 8, Encoding::L24, false);
-        let labels = vec!["CH".to_owned(); 9];
-        let s = describe(
-            "test",
-            &output,
-            0,
-            &labels,
-            reference(),
-            1,
-            1,
-            timing,
-            Some(5006),
-        );
-        assert!(s.contains("a=group:DUP 1 2\r\n"));
-        assert!(s.contains("m=audio 5004 RTP/AVP 110\r\n"));
-        assert!(s.contains("m=audio 5006 RTP/AVP 110\r\n"));
-        assert_eq!(s.matches("a=rtpmap:110 L24/48000/8\r\n").count(), 2);
-        assert!(s.contains("a=mid:1\r\n"));
-        assert!(s.contains("a=mid:2\r\n"));
-    }
 
     #[test]
     fn source_filter_is_emitted_for_multicast_when_enabled() {
@@ -524,7 +445,6 @@ mod tests {
             1,
             1,
             timing,
-            None,
         );
         assert!(s.contains("c=IN IP4 239.69.0.1/32\r\n"));
         assert!(s.contains("a=source-filter: incl IN IP4 239.69.0.1 127.0.0.1\r\n"));
@@ -537,8 +457,8 @@ mod tests {
         let timing = PacketTiming::new(48_000, 1_000).unwrap();
         let output = output(5004, 2, Encoding::L24, false);
         let labels = ["other".to_owned(), "L".to_owned(), "R".to_owned()];
-        let first = describe("test", &output, 0, &labels, reference(), 1, 1, timing, None);
-        let second = describe("test", &output, 0, &labels, reference(), 1, 2, timing, None);
+        let first = describe("test", &output, 0, &labels, reference(), 1, 1, timing);
+        let second = describe("test", &output, 0, &labels, reference(), 1, 2, timing);
         assert_ne!(crc16(first.as_bytes()), crc16(second.as_bytes()));
         assert_ne!(crc16(first.as_bytes()), 0);
     }
@@ -559,7 +479,6 @@ mod tests {
             1,
             1,
             timing,
-            None,
         );
         assert!(ptp.contains(
             "a=clock-domain:PTPv2 19\r\na=ts-refclk:ptp=IEEE1588-2008:AE-6F-0D-FF-FE-8E-86-FC:19\r\na=mediaclk:direct=0\r\n"
@@ -574,14 +493,13 @@ mod tests {
             1,
             1,
             timing,
-            None,
         );
         assert!(local.contains("a=ts-refclk:local\r\na=mediaclk:direct=0\r\n"));
         assert!(!local.contains("ts-refclk:ptp"));
         assert!(!local.contains("localmac"));
         assert!(!local.contains("a=clock-domain:"));
         // Unlocked cold start emits no clock reference at all.
-        let none = describe("test", &output, 0, &labels, None, 1, 1, timing, None);
+        let none = describe("test", &output, 0, &labels, None, 1, 1, timing);
         assert!(!none.contains("a=ts-refclk:"));
         assert!(!none.contains("a=mediaclk:"));
     }
@@ -676,7 +594,6 @@ mod tests {
             15,
             1,
             timing,
-            None,
         );
         // o= is one ASCII token: the device name survives without spaces.
         assert!(
@@ -702,7 +619,6 @@ mod tests {
             1,
             1,
             timing,
-            None,
         );
         let lines: Vec<&str> = injected.split("\r\n").collect();
         let media = lines
@@ -747,7 +663,6 @@ mod tests {
                 1,
                 1,
                 timing,
-                None,
             );
             assert!(
                 s.contains(&format!("a=fmtp:110 channel-order=SMPTE2110.({group})\r\n")),
@@ -757,7 +672,7 @@ mod tests {
         // The second flow of a multi-flow config is described by its labels.
         let labels = label_list(&["L", "R", "C", "LFE", "CH", "CH", "CH", "CH"]);
         let second = output_at(4, 4);
-        let s = describe("test", &second, 1, &labels, reference(), 1, 1, timing, None);
+        let s = describe("test", &second, 1, &labels, reference(), 1, 1, timing);
         assert!(
             s.contains("a=fmtp:110 channel-order=SMPTE2110.(U04)\r\n"),
             "{s}"
@@ -773,41 +688,9 @@ mod tests {
             1,
             1,
             timing,
-            None,
         );
         assert!(!s.contains("channel-order"), "{s}");
     }
 
-    #[test]
-    fn redundant_sections_repeat_information_and_channel_order() {
-        let timing = PacketTiming::new(48_000, 1_000).unwrap();
-        let output = output_at(0, 2);
-        let labels = label_list(&["L", "R"]);
-        let s = describe(
-            "NSP Sender",
-            &output,
-            0,
-            &labels,
-            reference(),
-            1,
-            1,
-            timing,
-            Some(5006),
-        );
-        assert_eq!(
-            s.matches("m=audio 5004 RTP/AVP 110\r\ni=NSP Sender flow0 IN/2\r\n")
-                .count(),
-            1
-        );
-        assert_eq!(
-            s.matches("m=audio 5006 RTP/AVP 110\r\ni=NSP Sender flow0 IN/2\r\n")
-                .count(),
-            1
-        );
-        assert_eq!(
-            s.matches("a=fmtp:110 channel-order=SMPTE2110.(ST)\r\n")
-                .count(),
-            2
-        );
-    }
+
 }

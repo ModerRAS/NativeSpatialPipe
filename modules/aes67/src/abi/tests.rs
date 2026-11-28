@@ -556,95 +556,7 @@ fn udp_pacing_30s_delivers_at_least_999_pps_without_timestamp_holes() {
     assert_eq!(unsafe { nsp_aes67_stop(handle.0, 1000) }, 0);
 }
 
-#[test]
-fn loopback_125us_emits_six_sample_packets_with_six_sample_timestamp_steps() {
-    let audio = bind_even();
-    audio
-        .set_read_timeout(Some(Duration::from_millis(200)))
-        .unwrap();
-    let handle = Handle::new();
-    let mut config = config_base();
-    config.default_port = port(&audio);
-    let mut v2 = ConfigV2 {
-        packet_time_us: 125,
-        ..ConfigV2::default()
-    };
-    v2.base = config.clone();
-    v2.base.struct_size = mem::size_of::<ConfigV2>() as u32;
-    let _gm = start_locked_v2(&handle, &v2);
-    let mut buf = [0; 1500];
-    let mut previous_ts = None;
-    let mut previous_seq = None;
-    let mut checked = 0;
-    while checked < 600 {
-        let length = audio.recv(&mut buf).unwrap();
-        assert_eq!(length, 12 + 6 * 2 * 3);
-        assert_eq!(buf[1], 96);
-        let seq = u16::from_be_bytes(buf[2..4].try_into().unwrap());
-        let ts = u32::from_be_bytes(buf[4..8].try_into().unwrap());
-        if let (Some(previous_ts), Some(previous_seq)) = (previous_ts, previous_seq) {
-            // A designed catch-up drop may skip slots on a loaded runner; the
-            // contract is that timestamp and sequence advance together.
-            let seq_delta = seq.wrapping_sub(previous_seq);
-            assert_ne!(seq_delta, 0, "duplicate sequence number");
-            assert_eq!(ts.wrapping_sub(previous_ts), u32::from(seq_delta).wrapping_mul(6));
-        }
-        previous_ts = Some(ts);
-        previous_seq = Some(seq);
-        checked += 1;
-    }
-    assert_eq!(unsafe { nsp_aes67_stop(handle.0, 1000) }, 0);
-}
 
-#[test]
-fn loopback_44k1_keeps_48_sample_packets_and_918_75_packet_rate() {
-    let audio = bind_even();
-    audio
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .unwrap();
-    let handle = Handle::new();
-    let mut config = config_base();
-    config.sample_rate = 44_100;
-    config.default_port = port(&audio);
-    let mut v2 = ConfigV2 {
-        packet_time_us: 1_000,
-        bit_depth: 0,
-        ..ConfigV2::default()
-    };
-    v2.base = config.clone();
-    v2.base.struct_size = mem::size_of::<ConfigV2>() as u32;
-    let _gm = start_locked_v2(&handle, &v2);
-    let mut buf = [0; 1500];
-    let mut previous_ts = None;
-    let mut previous_seq = None;
-    let first = Instant::now();
-    let mut packets = 0_u64;
-    while first.elapsed() < Duration::from_secs(3) {
-        let length = audio.recv(&mut buf).unwrap();
-        assert_eq!(length, 12 + 48 * 2 * 3);
-        let seq = u16::from_be_bytes(buf[2..4].try_into().unwrap());
-        let ts = u32::from_be_bytes(buf[4..8].try_into().unwrap());
-        if let (Some(previous_ts), Some(previous_seq)) = (previous_ts, previous_seq) {
-            // AES67 Table 2 line 1532: 48 samples per packet at 44.1 kHz. The
-            // time-budgeted catch-up may deliberately drop a slot on a loaded
-            // runner; sequence and timestamp must then advance together.
-            let seq_delta = seq.wrapping_sub(previous_seq);
-            assert_ne!(seq_delta, 0, "duplicate sequence number");
-            assert_eq!(
-                ts.wrapping_sub(previous_ts),
-                u32::from(seq_delta).wrapping_mul(48),
-                "sequence and timestamp must stay in sync"
-            );
-        }
-        previous_ts = Some(ts);
-        previous_seq = Some(seq);
-        packets += 1;
-    }
-    let pps = packets as f64 / first.elapsed().as_secs_f64();
-    println!("44.1 kHz 1 ms profile measured {pps:.2} packets/s");
-    assert!((900.0..=935.0).contains(&pps), "{pps:.2} pps");
-    assert_eq!(unsafe { nsp_aes67_stop(handle.0, 1000) }, 0);
-}
 
 fn start_locked_v2(handle: &Handle, config: &ConfigV2) -> Mock {
     let event = bind();
@@ -763,9 +675,17 @@ fn packet_time_and_bit_depth_validation() {
         let config = unsafe { super::config((&v2).cast()) }.unwrap();
         assert_eq!(config.timing.packet_time_us(), ptime);
     }
-    let mut v2 = auto_config(2, 48_000, 333, 0);
-    v2.base.default_dest_ip = IP.octets();
-    assert!(unsafe { super::config((&v2).cast()) }.is_some());
+    // The 4 ms row is the only non-1 ms packet time left.
+    let mut slow = auto_config(2, 48_000, 4_000, 0);
+    slow.base.default_dest_ip = IP.octets();
+    let config = unsafe { super::config((&slow).cast()) }.unwrap();
+    assert_eq!(config.timing.samples_per_packet(), 192);
+    // Removed packet times are rejected at the boundary.
+    for ptime in [125u32, 250, 333, 500, 2_000] {
+        let mut removed = auto_config(2, 48_000, ptime, 0);
+        removed.base.default_dest_ip = IP.octets();
+        assert!(unsafe { super::config((&removed).cast()) }.is_none(), "{ptime} us");
+    }
     // Explicit frames-per-packet must agree with the Table 2 sample count.
     let mut frames = auto_config(2, 48_000, 1_000, 0);
     frames.base.default_dest_ip = IP.octets();
@@ -773,10 +693,10 @@ fn packet_time_and_bit_depth_validation() {
     assert!(unsafe { super::config((&frames).cast()) }.is_some());
     frames.frames_per_packet = 44;
     assert!(unsafe { super::config((&frames).cast()) }.is_none());
-    let mut third = auto_config(2, 48_000, 333, 0);
-    third.base.default_dest_ip = IP.octets();
-    third.frames_per_packet = 16;
-    assert!(unsafe { super::config((&third).cast()) }.is_some());
+    let mut slow = auto_config(2, 48_000, 4_000, 0);
+    slow.base.default_dest_ip = IP.octets();
+    slow.frames_per_packet = 192;
+    assert!(unsafe { super::config((&slow).cast()) }.is_some());
     let mut unsupported = auto_config(2, 48_000, 300, 0);
     unsupported.base.default_dest_ip = IP.octets();
     assert!(unsafe { super::config((&unsupported).cast()) }.is_none());
@@ -794,7 +714,7 @@ fn packet_time_and_bit_depth_validation() {
     // The extended struct must not carry unknown reserved bits.
     let mut reserved = auto_config(2, 48_000, 1_000, 0);
     reserved.base.default_dest_ip = IP.octets();
-    reserved.reserved = [1, 0, 0, 0, 0, 0];
+    reserved.reserved = [1, 0, 0, 0, 0, 0, 0];
     assert!(unsafe { super::config((&reserved).cast()) }.is_none());
 }
 
@@ -818,10 +738,8 @@ fn auto_config(channels: u32, rate: u32, ptime: u32, depth: u8) -> ConfigV2 {
     v2
 }
 
-fn mode_config(channels: u32, rate: u32, ptime: u32, depth: u8, flow_mode: u8) -> ConfigV2 {
-    let mut v2 = auto_config(channels, rate, ptime, depth);
-    v2.base.flow_mode = flow_mode;
-    v2
+fn mode_config(channels: u32, rate: u32, ptime: u32, depth: u8) -> ConfigV2 {
+    auto_config(channels, rate, ptime, depth)
 }
 
 fn flows_of(config: &Config) -> Vec<u16> {
@@ -841,7 +759,7 @@ fn payload_per_flow(config: &Config) -> Vec<usize> {
 #[test]
 fn standard_mode_keeps_eight_channel_flows_and_mtu_checks() {
     // 48 kHz / 1 ms / 16ch / L24: 2 x 8ch (1152 B each), shared port 5004.
-    let config = unsafe { super::config((&mode_config(16, 48_000, 1_000, 0, 0)).cast()) }.unwrap();
+    let config = unsafe { super::config((&mode_config(16, 48_000, 1_000, 0)).cast()) }.unwrap();
     assert_eq!(flows_of(&config), [8, 8]);
     assert_eq!(payload_per_flow(&config), [1152, 1152]);
     assert!(config.flows.iter().all(|flow| flow.destination.port() == 5004));
@@ -865,110 +783,24 @@ fn standard_mode_keeps_eight_channel_flows_and_mtu_checks() {
     );
 
     // 48 kHz / 1 ms / 16ch / L16: 16 x 48 x 2 = 1536 B, still 2 x 8ch (768 B).
-    let config = unsafe { super::config((&mode_config(16, 48_000, 1_000, 1, 0)).cast()) }.unwrap();
+    let config = unsafe { super::config((&mode_config(16, 48_000, 1_000, 1)).cast()) }.unwrap();
     assert_eq!(flows_of(&config), [8, 8]);
     assert_eq!(payload_per_flow(&config), [768, 768]);
 
-    // Standard mode always splits to <=8 channels, even when a wider flow
-    // would fit the payload budget (192k/125us 16ch L24 = 1152 B in one flow).
-    let config = unsafe { super::config((&mode_config(16, 192_000, 125, 0, 0)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [8, 8]);
-    assert_eq!(payload_per_flow(&config), [576, 576]);
-    let config = unsafe { super::config((&mode_config(16, 48_000, 250, 0, 0)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [8, 8]);
-
-    // 192 kHz / 500 us / 16ch / L24: fit=5, so standard uses 4 flows of 4ch.
-    let config = unsafe { super::config((&mode_config(16, 192_000, 500, 0, 0)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [4, 4, 4, 4]);
-
-    // 192 kHz / 1 ms / 16ch / L24: fit=2, so standard uses 8 flows of 2ch.
-    let config = unsafe { super::config((&mode_config(16, 192_000, 1_000, 0, 0)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [2, 2, 2, 2, 2, 2, 2, 2]);
+    // 48 kHz / 4 ms / 16ch / L24: 192-frame packets, fit=2, so 8 flows of 2ch.
+    let config = unsafe { super::config((&mode_config(16, 48_000, 4_000, 0)).cast()) }.unwrap();
+    assert_eq!(flows_of(&config), [2; 8]);
     assert_eq!(payload_per_flow(&config), [1152; 8]);
-    // 192 kHz / 2 ms / 16ch / L24 would need 16 flows (> 8); reject.
-    assert!(unsafe { super::config((&mode_config(16, 192_000, 2_000, 0, 0)).cast()) }.is_none());
-    // 192 kHz / 1 ms / 8ch / L16: 3072 B -> 3 flows of 3/3/2 channels.
-    let config = unsafe { super::config((&mode_config(8, 192_000, 1_000, 1, 0)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [3, 3, 2]);
+    // 48 kHz / 4 ms / 64ch / L24 would need 32 flows (> 8); reject.
+    assert!(unsafe { super::config((&mode_config(64, 48_000, 4_000, 0)).cast()) }.is_none());
 
-    // 64ch / 48k/1ms / L24: fit=10 but standard caps 8 -> 8 x 8ch.
-    let config = unsafe { super::config((&mode_config(64, 48_000, 1_000, 0, 0)).cast()) }.unwrap();
+    // 64ch / 48k/1ms / L24: fit=10 but the AES67 profile caps 8 -> 8 x 8ch.
+    let config = unsafe { super::config((&mode_config(64, 48_000, 1_000, 0)).cast()) }.unwrap();
     assert_eq!(flows_of(&config), [8; 8]);
     assert_eq!(payload_per_flow(&config), [1152; 8]);
-    // 64ch / 192k/1ms / L24 would need 32 flows (> 8); reject.
-    assert!(unsafe { super::config((&mode_config(64, 192_000, 1_000, 0, 0)).cast()) }.is_none());
 }
 
-#[test]
-fn extension_mode_packs_to_the_1440_byte_payload_limit_then_splits() {
-    // Single flow when the whole layout fits: 48k/125us 16ch L24 = 288 B.
-    let config = unsafe { super::config((&mode_config(16, 48_000, 125, 0, 1)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [16]);
-    assert_eq!(payload_per_flow(&config), [288]);
-    // 192k/125us 16ch L24 = 1152 B, still one flow.
-    let config = unsafe { super::config((&mode_config(16, 192_000, 125, 0, 1)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [16]);
-    assert_eq!(payload_per_flow(&config), [1152]);
-    // 48k/250us 16ch L24 = 576 B in one flow.
-    let config = unsafe { super::config((&mode_config(16, 48_000, 250, 0, 1)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [16]);
-    assert_eq!(payload_per_flow(&config), [576]);
-    // 48k/125us 64ch L24 = 1152 B in one 64-channel flow.
-    let config = unsafe { super::config((&mode_config(64, 48_000, 125, 0, 1)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [64]);
-    assert_eq!(payload_per_flow(&config), [1152]);
-    // 48k/125us 64ch L16 = 768 B in one 64-channel flow.
-    let config = unsafe { super::config((&mode_config(64, 48_000, 125, 1, 1)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [64]);
-    assert_eq!(payload_per_flow(&config), [768]);
 
-    // When the payload does not fit, extension splits at max_ch instead of
-    // rejecting: 48k/1ms 16ch L24 -> fit 10 -> balanced 8 + 8.
-    let config = unsafe { super::config((&mode_config(16, 48_000, 1_000, 0, 1)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [8, 8]);
-    assert_eq!(payload_per_flow(&config), [1152, 1152]);
-    // 48k/1ms 64ch L24 -> fit 10 -> 7 balanced flows (10,9,...,9).
-    let config = unsafe { super::config((&mode_config(64, 48_000, 1_000, 0, 1)).cast()) }.unwrap();
-    assert_eq!(config.flows.len(), 7);
-    assert_eq!(flows_of(&config), [10, 9, 9, 9, 9, 9, 9]);
-    assert_eq!(payload_per_flow(&config)[0], 1440);
-    assert!(payload_per_flow(&config).iter().all(|bytes| *bytes <= 1440));
-    // 192k/1ms 16ch L24 -> fit 2 -> 8 x 2ch.
-    let config = unsafe { super::config((&mode_config(16, 192_000, 1_000, 0, 1)).cast()) }.unwrap();
-    assert_eq!(flows_of(&config), [2; 8]);
-    // 96k/1ms 64ch L24 -> fit 5 -> 13 flows (> 8); reject.
-    assert!(unsafe { super::config((&mode_config(64, 96_000, 1_000, 0, 1)).cast()) }.is_none());
-    // 192k/2ms 16ch L24 -> fit 1 -> 16 flows (> 8); reject.
-    assert!(unsafe { super::config((&mode_config(16, 192_000, 2_000, 0, 1)).cast()) }.is_none());
-}
-
-#[test]
-fn same_layout_across_standard_and_extension_modes() {
-    // (rate, ptime, depth, channels): standard flow plan vs extension plan.
-    let cases = [
-        ((48_000, 250, 0, 16), vec![8, 8], vec![16]),
-        ((48_000, 1_000, 0, 16), vec![8, 8], vec![8, 8]),
-        ((192_000, 125, 0, 16), vec![8, 8], vec![16]),
-        ((48_000, 125, 0, 16), vec![8, 8], vec![16]),
-        ((48_000, 1_000, 0, 64), vec![8; 8], vec![10, 9, 9, 9, 9, 9, 9]),
-        ((192_000, 125, 1, 16), vec![8, 8], vec![16]),
-        ((192_000, 1_000, 1, 8), vec![3, 3, 2], vec![3, 3, 2]),
-    ];
-    for ((rate, ptime, depth, channels), standard, extension) in cases {
-        let standard_config =
-            unsafe { super::config((&mode_config(channels, rate, ptime, depth, 0)).cast()) }.unwrap();
-        assert_eq!(flows_of(&standard_config), standard, "{rate}/{ptime}/{depth}/{channels} standard");
-        assert!(payload_per_flow(&standard_config).iter().all(|bytes| *bytes <= 1440));
-        let extension_config =
-            unsafe { super::config((&mode_config(channels, rate, ptime, depth, 1)).cast()) }.unwrap();
-        assert_eq!(
-            flows_of(&extension_config),
-            extension,
-            "{rate}/{ptime}/{depth}/{channels} extension"
-        );
-        assert!(payload_per_flow(&extension_config).iter().all(|bytes| *bytes <= 1440));
-    }
-}
 
 #[test]
 fn sixty_four_channels_map_to_eight_eight_channel_flows() {
@@ -998,13 +830,12 @@ fn flow_row(dest: [u8; 4], port: u16, offset: u32) -> FlowV1 {
 }
 
 #[test]
-fn strict_ports_share_5004_and_reject_divergence() {
+fn explicit_flow_ports_must_be_even() {
     let rows = [
         flow_row([239, 1, 0, 1], 5004, 0),
         flow_row([239, 1, 0, 2], 5004, 4),
     ];
     let mut v2 = auto_config(8, 48_000, 1_000, 0);
-    v2.base.flow_mode = 0; // standard: <=8ch per flow
     v2.base.flow_count = 2;
     v2.base.flows = rows.as_ptr();
     let config = unsafe { super::config((&v2).cast()) }.unwrap();
@@ -1016,23 +847,15 @@ fn strict_ports_share_5004_and_reject_divergence() {
             .all(|flow| flow.destination.port() == 5004)
     );
 
-    // Divergent per-flow port is a strict-mode error (legacy 5010/5012 plans
-    // must migrate to 5004 + unique groups).
+    // Per-flow ports stay honoured after portPolicy was removed; only the
+    // RTP even/odd convention is enforced.
     let divergent = [
         flow_row([239, 1, 0, 1], 5004, 0),
         flow_row([239, 1, 0, 2], 5006, 4),
     ];
     v2.base.flows = divergent.as_ptr();
-    assert!(unsafe { super::config((&v2).cast()) }.is_none());
-
-    // Explicit/legacy policy accepts even per-flow ports for unicast labs.
-    v2.port_policy = 1;
-    let unicast = [
-        flow_row([192, 0, 2, 20], 5004, 0),
-        flow_row([192, 0, 2, 20], 5006, 4),
-    ];
-    v2.base.flows = unicast.as_ptr();
-    assert!(unsafe { super::config((&v2).cast()) }.is_some());
+    let config = unsafe { super::config((&v2).cast()) }.unwrap();
+    assert_eq!(config.flows[1].destination.port(), 5006);
 
     let odd = [
         flow_row([239, 1, 0, 1], 5005, 0),
@@ -1042,17 +865,7 @@ fn strict_ports_share_5004_and_reject_divergence() {
     assert!(unsafe { super::config((&v2).cast()) }.is_none());
 }
 
-#[test]
-fn redundant_flag_derives_the_secondary_port() {
-    let mut v2 = auto_config(2, 48_000, 1_000, 0);
-    v2.base.default_dest_ip = IP.octets();
-    v2.base.redundant = 1;
-    let config = unsafe { super::config((&v2).cast()) }.unwrap();
-    assert!(config.redundant);
-    assert_eq!(config.flows[0].destination.port(), 5004);
-    v2.base.default_port = 65_534;
-    assert!(unsafe { super::config((&v2).cast()) }.is_none());
-}
+
 
 #[test]
 fn oversized_explicit_multi_flow_is_rejected() {
@@ -1067,13 +880,12 @@ fn oversized_explicit_multi_flow_is_rejected() {
         ..FlowV1::default()
     }];
     let mut v2 = auto_config(9, 48_000, 1_000, 0);
-    v2.base.flow_mode = 0; // standard rejects a 9-channel explicit flow
     v2.base.flow_count = 1;
     v2.base.flows = rows.as_ptr();
     assert!(unsafe { super::config((&v2).cast()) }.is_none());
 
-    // Explicit 11ch L24 at 1 ms exceeds the 1440-byte payload budget even in
-    // extension mode (1440 / 144 = 10 channels maximum).
+    // Explicit 11ch L24 at 1 ms exceeds the 1440-byte payload budget too
+    // (1440 / 144 = 10 channels maximum).
     let rows = [FlowV1 {
         dest_ip: [239, 1, 0, 1],
         src_interface_ip: IP.octets(),
@@ -1084,7 +896,6 @@ fn oversized_explicit_multi_flow_is_rejected() {
         ..FlowV1::default()
     }];
     let mut v2 = auto_config(11, 48_000, 1_000, 0);
-    v2.base.flow_mode = 1; // extension
     v2.base.flow_count = 1;
     v2.base.flows = rows.as_ptr();
     assert!(unsafe { super::config((&v2).cast()) }.is_none());

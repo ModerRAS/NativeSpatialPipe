@@ -51,15 +51,13 @@ const Config = extern struct {
     input_channels: u32 = 0,
     default_payload_type: u8,
     default_source_filter: u8 = 0,
-    flow_mode: u8 = 0,
-    redundant: u8 = 0,
+    reserved_flow: [2]u8 = .{ 0, 0 },
     packet_time_us: u32 = 1000,
     sap_interval_ms: u32 = 30000,
     frames_per_packet: u32 = 0,
     sap_address: [4]u8 = .{ 224, 2, 127, 254 },
     bit_depth: u8 = 0,
-    port_policy: u8 = 0,
-    reserved: [6]u8 = .{0} ** 6,
+    reserved: [7]u8 = .{0} ** 7,
     // Appended 168-byte revision: PTP topology mode.
     ptp_announce_timeout_ms: u32 = 6000,
     ptp_mode: u8 = 0,
@@ -127,9 +125,7 @@ pub const Session = struct {
     const Submit = *const @TypeOf(@import("output_stream.zig").publishPool);
     const CountersFn = *const fn (*anyopaque, *Counters) callconv(.C) c_int;
     const PtpStatusFn = *const fn (*anyopaque, *PtpStatus) callconv(.C) c_int;
-    /// nsp_aes67_sdp(handle, flow_index, out, capacity): required bytes
-    /// including NUL, negative on invalid/state.
-    const SdpFn = *const fn (*anyopaque, u32, ?[*]u8, usize) callconv(.C) c_int;
+
     lib: std.DynLib,
     handle: *anyopaque,
     start_fn: Start,
@@ -139,7 +135,6 @@ pub const Session = struct {
     submit_leased: Submit,
     counters_fn: ?CountersFn = null,
     ptp_status_fn: ?PtpStatusFn = null,
-    sdp_fn: ?SdpFn = null,
     stop_timeout_ms: u32,
     started: bool = false,
     failed: bool = false,
@@ -217,14 +212,11 @@ pub const Session = struct {
             .session_name = session_name.ptr,
             .channel_map = &channel_map,
             .default_payload_type = net.payloadType,
-            .flow_mode = prepared.abi_flow_mode,
-            .redundant = @intFromBool(prepared.redundant),
             .packet_time_us = prepared.packet_time_us,
             .sap_interval_ms = prepared.sap_interval_ms,
             .frames_per_packet = prepared.frames_per_packet,
             .sap_address = prepared.sap_address,
             .bit_depth = @intFromEnum(prepared.bit_depth),
-            .port_policy = @intFromEnum(prepared.port_policy),
             .ptp_announce_timeout_ms = ptp.announceTimeoutMs,
             .ptp_mode = ptp.abiMode(),
             .ptp_priority1 = ptp.priority1,
@@ -246,7 +238,6 @@ pub const Session = struct {
         // Optional observability exports: older DLLs lack them.
         const counters_fn = lib.lookup(CountersFn, "nsp_aes67_counters");
         const ptp_status_fn = lib.lookup(PtpStatusFn, "nsp_aes67_ptp_status");
-        const sdp_fn = lib.lookup(SdpFn, "nsp_aes67_sdp");
         var handle: ?*anyopaque = null;
         try check("create", create(&handle));
         const session = handle orelse return error.Aes67MissingHandle;
@@ -256,7 +247,7 @@ pub const Session = struct {
         try check("configure", configure(session, &config));
         return .{ .lib = lib, .handle = session, .start_fn = start_fn, .stop_fn = stop_fn, .close_fn = close_fn,
             .poll_fn = poll_fn, .submit_leased = submit_leased, .counters_fn = counters_fn,
-            .ptp_status_fn = ptp_status_fn, .sdp_fn = sdp_fn, .stop_timeout_ms = playback.drainTimeoutMs };
+            .ptp_status_fn = ptp_status_fn, .stop_timeout_ms = playback.drainTimeoutMs };
     }
 
     pub fn start(self: *Session) !void {
@@ -284,18 +275,6 @@ pub const Session = struct {
         };
     }
 
-    /// One flow's SDP text, or null when no SDP exists yet (before the first
-    /// media clock) or the DLL predates the export. Caller owns the slice.
-    pub fn sdpText(self: *Session, flow: u32) !?[]u8 {
-        const function = self.sdp_fn orelse return null;
-        var buffer: [4096]u8 = undefined;
-        const result = function(self.handle, flow, &buffer, buffer.len);
-        if (result <= 0) return null;
-        const size: usize = @intCast(result);
-        if (size > buffer.len) return null;
-        // size includes the terminating NUL.
-        return try u.a.dupe(u8, buffer[0 .. size - 1]);
-    }
 
     pub fn checkRunning(self: *Session) !void {
         try self.poll();

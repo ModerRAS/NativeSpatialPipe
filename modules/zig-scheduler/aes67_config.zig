@@ -2,48 +2,41 @@
 //! validation only; channel count and channel order are derived by the caller
 //! from outputLayout/routing, never from a fixed layout here.
 //!
-//! Standard shape (AES67-2023 sec 6.3 line 1332-1333): every stream uses RTP
-//! port 5004; flows are distinguished by unique administrative-scope multicast
-//! groups (sec 6.1.3 line 1258-1260). ST 2022-7 redundancy uses port 5006
-//! (primary + 2). Legacy per-flow sender ports 5010/5012 must be migrated to
-//! 5004 + unique groups; strict mode rejects divergent per-flow ports.
+//! Standard shape (AES67-2023 sec 6.3 line 1332-1333): every multicast stream
+//! uses RTP port 5004; flows are distinguished by unique administrative-scope
+//! multicast groups (sec 6.1.3 line 1258-1260). Unicast flows use base + k.
 const std = @import("std");
 
 pub const max_channels: u16 = 16;
 pub const max_flows: u8 = 8;
 /// AES67 media profile: senders offer streams of 1-8 channels (sec 7.3 line
-/// 1556-1558). Larger flows are an explicit extension used only when the MTU
-/// permits (flowMode = extension, an explicit product extension).
+/// 1556-1558); the 1440-byte payload budget can lower this further.
 pub const standard_flow_channels: u16 = 8;
-/// Explicit single-flow extension: one flow may carry up to 16 channels when
-/// the 1440-byte AES67 payload budget permits it. Not the AES67 profile.
-pub const single_flow_channels: u16 = 16;
-pub const max_flow_channels: u16 = single_flow_channels;
 /// AES67-2023 sec 6.3 line 1364-1366: maximum RTP payload is 1440 bytes.
 pub const max_payload_bytes: usize = 1440;
 pub const default_port: u16 = 5004;
-pub const secondary_port_offset: u16 = 2;
 pub const default_payload_type: u8 = 96;
 /// RFC 3550 sec 5.1 line 857-862: SSRC should be random. Zero asks the module
 /// to pick a random per-session base and keep flow k = base + k.
 pub const default_ssrc: u32 = 0;
-pub const default_ring_packets: u16 = 64;
-pub const default_prebuffer_frames: u32 = 480;
+/// Ring capacity in milliseconds: a safety valve, never the latency target.
+pub const default_ring_packets: u16 = 30;
+/// Legacy field; prepare() fixes the prebuffer to one packet.
+pub const default_prebuffer_frames: u32 = 48;
 pub const default_ptp_domain: u16 = 0;
 pub const default_ptp_priority: u8 = 128;
 /// AES67 Annex A Table A.1 announceReceiptTimeout default 3 x 2 s.
 pub const default_ptp_announce_timeout_ms: u32 = 6_000;
 pub const default_ttl: u8 = 32;
 pub const default_sap_interval_ms: u32 = 30_000;
-pub const auto_max_flows: u8 = 4;
 /// aes67.name: optional device/session name advertised in SDP and receiver
 /// device lists. Trimmed length must fit 63 bytes of printable ASCII.
 pub const max_name_len: usize = 63;
 
-/// Rates the AES67 module itself can carry. The scheduler prepares only
-/// 48 kHz until the renderer path can resample (see prepare()).
-pub const supported_sample_rates = [_]u32{ 44_100, 48_000, 88_200, 96_000, 176_400, 192_000 };
-pub const supported_packet_times_us = [_]u16{ 125, 250, 333, 500, 1_000, 2_000, 4_000 };
+/// Only the AES67 mandatory rate; the renderer path does not resample.
+pub const supported_sample_rates = [_]u32{48_000};
+/// The 1 ms media profile plus the optional 4 ms row.
+pub const supported_packet_times_us = [_]u16{ 1_000, 4_000 };
 
 /// Linear PCM encoding (AES67-2023 sec 7.1 line 1411-1414): L16 per RFC 3551
 /// 4.5.11 and L24 per RFC 3190 clause 4.
@@ -65,17 +58,8 @@ pub const BitDepth = enum(u8) {
     }
 };
 
-/// Flow packing mode. standard keeps the AES67 1-8 channel profile; extension
-/// packs each flow to the 1440-byte payload limit (a single 16/64-channel flow
-/// is possible) and only splits when the payload does not fit. Extension flows
-/// wider than 8 channels are a product EXTENSION, not AES67 conformance.
-pub const FlowMode = enum(u8) { standard = 0, extension = 1 };
-pub const PortPolicy = enum(u8) { strict = 0, explicit = 1 };
-
 fn familyBase(rate: u32) ?u32 {
-    if (rate % 44_100 == 0) return 44_100;
-    if (rate % 48_000 == 0) return 48_000;
-    return null;
+    return if (rate == 48_000) 48_000 else null;
 }
 
 /// Samples per packet from AES67-2023 Table 2 (lines 1486-1550): 6/12/16/48/
@@ -88,12 +72,7 @@ pub fn samplesPerPacket(rate: u32, packet_time_us: u16) ?u16 {
     if (std.mem.indexOfScalar(u16, &supported_packet_times_us, packet_time_us) == null) return null;
     const base = familyBase(rate) orelse return null;
     const base_samples: u16 = switch (packet_time_us) {
-        125 => 6,
-        250 => 12,
-        333 => 16,
-        500 => 24,
         1_000 => 48,
-        2_000 => 96,
         4_000 => 192,
         else => return null,
     };
@@ -104,11 +83,10 @@ pub fn maxChannelsPerFlow(samples: u16, bytes_per_sample: u8) u16 {
     return @intCast(max_payload_bytes / (@as(usize, samples) * bytes_per_sample));
 }
 
-/// 44.1 kHz family defaults to L16: AES67-2023 sec 7.1 line 1423-1424 requires
-/// L16 support at 44.1 kHz, L24 is optional (line 1429). 48 kHz family
-/// defaults to L24, the production encoding; L16 is selectable.
+/// 48 kHz defaults to L24, the production encoding; L16 stays selectable.
 pub fn defaultBitDepth(rate: u32) BitDepth {
-    return if (rate % 44_100 == 0) .L16 else .L24;
+    _ = rate;
+    return .L24;
 }
 
 /// One RTP flow in a multi-flow AES67 session.
@@ -180,21 +158,12 @@ pub const File = struct {
     /// LEGACY fixed frames-per-packet. When present it must agree with the
     /// (sample rate, packet time) sample count, otherwise it is rejected.
     framesPerPacket: ?u16 = null,
-    /// Sampling rate; 48 kHz default (AES67 mandatory). 44.1/96 recommended,
-    /// 88.2/176.4/192 are RAVENNA-family extensions.
+    /// Sampling rate: 48 kHz only (AES67 mandatory; no resampler).
     sampleRate: u32 = 48_000,
-    /// Packet time in microseconds: 125/250/333/500/1000/2000/4000.
+    /// Packet time in microseconds: 1000 or 4000.
     ptimeUs: u16 = 1_000,
-    /// null selects defaultBitDepth(rate): L16 for 44.1 kHz, L24 for 48 kHz.
+    /// null selects L24, the production encoding; L16 stays selectable.
     codec: ?BitDepth = null,
-    /// standard (default) splits to at most 8 channels per flow (AES67 media
-    /// profile); extension packs to the 1440-byte payload limit first.
-    flowMode: FlowMode = .standard,
-    /// strict enforces the standard shared 5004 port; explicit allows 5004/5006
-    /// style per-flow ports for migration and lab use.
-    portPolicy: PortPolicy = .strict,
-    /// ST 2022-7 duplicate legs on primary port + 2 (5006 when primary 5004).
-    redundant: bool = false,
     /// Session base port for derived flows; must be even and in 1024-65534.
     basePort: u16 = default_port,
     /// Base multicast group for auto/single derivation (e.g. 239.69.0.1);
@@ -355,12 +324,8 @@ pub const Prepared = struct {
     multicast: bool = false,
     ttl: u8 = 0,
     source_filter: bool = false,
-    redundant: bool = false,
     sap_interval_ms: u32 = default_sap_interval_ms,
     sap_address: [4]u8 = .{ 224, 2, 127, 254 },
-    port_policy: PortPolicy = .strict,
-    /// Resolved ABI flow mode: 0 = standard, 1 = extension.
-    abi_flow_mode: u8 = 2,
 
     pub fn ptimeMilliseconds(self: Prepared) f64 {
         return @as(f64, @floatFromInt(self.frames_per_packet)) * 1000.0 / @as(f64, @floatFromInt(self.sample_rate));
@@ -448,22 +413,13 @@ pub fn prepare(file: File, channels: usize) !Prepared {
         if (frames_per_packet != samples) return error.UnsupportedAes67PacketFrames;
     }
     const fit = maxChannelsPerFlow(samples, bytes_per_sample);
-    const standard_cap = @min(standard_flow_channels, fit);
-    const extension_cap = @min(max_flow_channels, fit);
-    // standard keeps the AES67 1-8 channel profile; extension fills each flow
-    // to the 1440-byte payload limit and only splits when it does not fit.
-    const flow_cap = if (file.flowMode == .extension) extension_cap else standard_cap;
+    // AES67 1-8 channels per flow, lowered by the 1440-byte payload budget.
+    const flow_cap = @min(standard_flow_channels, fit);
     if (flow_cap == 0) return error.Aes67PayloadTooLarge;
 
     if (file.basePort == 0 or file.basePort < 1024 or file.basePort % 2 != 0)
         return error.InvalidAes67Port;
-    if (file.redundant and (@as(u32, file.basePort) + secondary_port_offset > 65535))
-        return error.InvalidAes67Port;
     if (file.ptpDomain > 127) return error.InvalidAes67PtpDomain;
-    if (file.ringPackets < 8 or file.ringPackets > 1024) return error.InvalidAes67RingPackets;
-    const capacity_frames = @as(u32, file.ringPackets) * file.sampleRate / 1000;
-    if (file.prebufferFrames < samples or file.prebufferFrames > 48000 or
-        file.prebufferFrames > capacity_frames) return error.InvalidAes67Prebuffer;
     if (file.ttl == 0) return error.InvalidAes67Ttl;
     if (file.payloadType < 96 or file.payloadType > 127) return error.InvalidAes67PayloadType;
     if (file.sapIntervalMs < 1000 or file.sapIntervalMs > 300000) return error.InvalidAes67SapInterval;
@@ -505,17 +461,17 @@ pub fn prepare(file: File, channels: usize) !Prepared {
         .src_interface_ip = source,
         .ptp_gmid = gmid,
         .ptp_domain = file.ptpDomain,
-        .ring_packets = file.ringPackets,
-        .prebuffer_frames = file.prebufferFrames,
+        // Latency is fixed, not user-tunable: one packet of prebuffer (only
+        // the silence/real-audio gate) and a 30 ms safety ring.
+        .ring_packets = default_ring_packets,
+        .prebuffer_frames = samples,
         .channels = total,
         .flow_count = 1,
         .flows = [_]PreparedFlow{std.mem.zeroes(PreparedFlow)} ** max_flows,
         .channel_map = [_]u16{0} ** max_channels,
         .source_filter = file.sourceFilter,
-        .redundant = file.redundant,
         .sap_interval_ms = file.sapIntervalMs,
         .sap_address = sap_address,
-        .port_policy = file.portPolicy,
     };
     for (0..channels) |index| prepared.channel_map[index] = @intCast(index);
 
@@ -530,8 +486,6 @@ pub fn prepare(file: File, channels: usize) !Prepared {
             const dest = try resolveDestination(flow.destIp);
             const port = if (flow.port == 0) file.basePort else flow.port;
             if (port < 1024 or port % 2 != 0) return error.InvalidAes67Port;
-            if (file.portPolicy == .strict and port != file.basePort) return error.InvalidAes67Port;
-            if (file.redundant and port > 65535 - secondary_port_offset) return error.InvalidAes67Port;
             if (@as(usize, flow.channels) * samples * bytes_per_sample > max_payload_bytes)
                 return error.Aes67PayloadTooLarge;
             const flow_payload_type = flow.payloadType orelse file.payloadType;
@@ -551,8 +505,7 @@ pub fn prepare(file: File, channels: usize) !Prepared {
             count += 1;
         }
     } else {
-        // Both modes derive a plan when flows are omitted; explicit rows are
-        // optional in either mode.
+        // Derive the plan when flows are omitted; explicit rows stay optional.
         var counts = [_]u16{0} ** max_flows;
         var flow_count: u8 = 1;
         if (total <= flow_cap) {
@@ -564,16 +517,23 @@ pub fn prepare(file: File, channels: usize) !Prepared {
             balancedCounts(total, flow_count, &counts);
         }
         const base = base_group orelse return error.Aes67BaseGroupRequired;
-        if (flow_count > 1 and !base.multicast) return error.Aes67UnicastRequiresExplicitFlows;
         var index: usize = 0;
         var derived_offset: u16 = 0;
         while (index < flow_count) : (index += 1) {
+            // Multicast: group base + k on the shared 5004 port. Unicast: same
+            // destination, flow k gets base + k (even ports).
             const dest_address = if (base.multicast)
                 allocateFlowGroup(base.address, @intCast(index)) orelse return error.InvalidAes67Destination
             else
                 base.address;
+            // RTP keeps even media ports (the odd neighbour is RTCP), so a
+            // unicast session walks base + 2k: 5004, 5006, 5008...
+            const port: u16 = if (base.multicast)
+                file.basePort
+            else
+                std.math.add(u16, file.basePort, @intCast(2 * index)) catch return error.InvalidAes67Port;
             const ssrc = if (file.ssrc == 0) 0 else file.ssrc +% @as(u32, @intCast(index));
-            try appendFlow(&prepared, index, .{ .address = dest_address, .multicast = base.multicast }, file.basePort, counts[index], derived_offset, file.payloadType, ssrc, file.ttl, source);
+            try appendFlow(&prepared, index, .{ .address = dest_address, .multicast = base.multicast }, port, counts[index], derived_offset, file.payloadType, ssrc, file.ttl, source);
             derived_offset += counts[index];
         }
         count = flow_count;
@@ -581,20 +541,17 @@ pub fn prepare(file: File, channels: usize) !Prepared {
     }
     if (offset != total or count == 0) return error.InvalidAes67FlowChannels;
     prepared.flow_count = @intCast(count);
-    prepared.abi_flow_mode = @intFromEnum(file.flowMode);
     prepared.dest_ip = prepared.flows[0].dest_ip;
     prepared.dest_text = prepared.flows[0].dest_text;
     prepared.port = prepared.flows[0].port;
     prepared.payload_type = prepared.flows[0].payload_type;
     prepared.ssrc = prepared.flows[0].ssrc;
     for (prepared.flows[0..prepared.flow_count]) |flow| {
-        // Every flow needs a concrete originating address: it becomes SDP o=,
-        // the SAP originating source and the socket's egress selection. Deriving
-        // it from the route would report 0.0.0.0 to receivers, which RFC 2974
-        // lets them discard, so a unicast flow without srcInterfaceIp is now
-        // rejected just like a multicast flow.
-        if (flow.source_ip == null)
-            return if (flow.multicast) error.Aes67MulticastRequiresSourceInterface else error.Aes67UnicastRequiresSourceInterface;
+        // Multicast needs an egress interface. Unicast does not: the module
+        // connects the socket and derives the real source from local_addr(),
+        // which is what SDP o= and the SAP origin use.
+        if (flow.multicast and flow.source_ip == null)
+            return error.Aes67MulticastRequiresSourceInterface;
     }
     prepared.multicast = prepared.flows[0].multicast;
     prepared.ttl = prepared.flows[0].ttl;

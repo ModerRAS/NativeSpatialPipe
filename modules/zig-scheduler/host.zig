@@ -675,7 +675,6 @@ pub fn run(args: []const []const u8, root: []const u8) !void {
     };
     const deadline = if (duration_ms) |ms| c.GetTickCount64() + ms else std.math.maxInt(u64);
     var nextCheck: u64 = 0;
-    var next_aes67_diagnostics: u64 = 0;
     var reportedAoipFault:u32=0;
     var aes67_poll_failure: ?anyerror = null;
     while (c.GetTickCount64() < deadline and !u.exists(stopFile)) {
@@ -685,19 +684,6 @@ pub fn run(args: []const []const u8, root: []const u8) !void {
                 break;
             };
             if (session.failed) break;
-            // Field diagnosis previously had only host-stderr.txt and packet
-            // captures: counters and PTP status are written where the other
-            // output diagnostics live (aoip-output-fault.json uses the same dir).
-            const now_ticks = c.GetTickCount64();
-            if (now_ticks >= next_aes67_diagnostics) {
-                next_aes67_diagnostics = now_ticks + 1000;
-                writeAes67Diagnostics(out, session) catch |err| {
-                    std.log.warn("AES67 diagnostics write failed: {s}", .{@errorName(err)});
-                };
-                writeAes67Sdp(out, session) catch |err| {
-                    std.log.warn("AES67 SDP write failed: {s}", .{@errorName(err)});
-                };
-            }
         }
         if(aoip_source) |source| {
             const fault=try pipelines[source].aoipFault();
@@ -758,31 +744,6 @@ pub fn run(args: []const []const u8, root: []const u8) !void {
         if (aes67_poll_failure) |err| return err;
         if (session.failed) return error.Aes67OutputFailed;
     }
-}
-/// Periodic AES67 snapshot for field diagnosis: sent/silent/dropped/late
-/// packets, RTP bytes, lock flags and the PTP role/identity/reason. Written
-/// once a second next to the other output diagnostics.
-fn writeAes67Diagnostics(out: []const u8, session: *aes67_module.Session) !void {
-    const path = try u.join(&.{ out, "aes67-diagnostics.json" });
-    defer u.a.free(path);
-    try u.writeJson(path, try session.diagnostics());
-}
-
-/// One active SDP per flow, refreshed with the same cadence. This gives the
-/// field a product path to nsp_aes67_sdp (it previously existed only in tests)
-/// and makes the advertised session inspectable without a packet capture.
-fn writeAes67Sdp(out: []const u8, session: *aes67_module.Session) !void {
-    const path = try u.join(&.{ out, "aes67-sdp.txt" });
-    defer u.a.free(path);
-    var text = std.ArrayList(u8).init(u.a);
-    defer text.deinit();
-    for (0..8) |flow| {
-        const sdp = (try session.sdpText(@intCast(flow))) orelse continue;
-        defer u.a.free(sdp);
-        try text.writer().print("--- flow{d} ---\n{s}\n", .{ flow, sdp });
-    }
-    if (text.items.len == 0) try text.appendSlice("no active SDP (no media clock yet)\n");
-    try u.write(path, text.items);
 }
 
 fn shutdown(hook: *n.Hook, receiver: *n.Receiver, pipelines: []n.Pipeline, bridge: *Bridge, thread: *std.Thread, recorder: *Recorder, recordThread: *?std.Thread, out: []const u8) !void {

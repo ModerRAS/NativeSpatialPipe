@@ -82,7 +82,6 @@ pub struct Config {
     pub sap_destination: std::net::Ipv4Addr,
     pub timing: PacketTiming,
     pub encoding: Encoding,
-    pub redundant: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -399,9 +398,6 @@ mod pacer;
 struct Network {
     ptp: PtpRuntime,
     outputs: Vec<Output>,
-    /// ST 2022-7 duplicate legs on the secondary port (primary + 2). Empty when
-    /// redundancy is disabled.
-    secondary: Vec<Output>,
     sap: Vec<Sap>,
     id: u64,
 }
@@ -417,23 +413,7 @@ impl Network {
             .cloned()
             .map(|flow| Output::open(flow, config.encoding))
             .collect::<io::Result<_>>()?;
-        let secondary: Vec<Output> = if config.redundant {
-            config
-                .flows
-                .iter()
-                .cloned()
-                .map(|flow| {
-                    let mut flow = flow;
-                    let secondary_port = flow.destination.port().checked_add(2).ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidInput, "redundant secondary port overflows")
-                    })?;
-                    flow.destination = std::net::SocketAddrV4::new(*flow.destination.ip(), secondary_port);
-                    Output::open(flow, config.encoding)
-                })
-                .collect::<io::Result<_>>()?
-        } else {
-            Vec::new()
-        };
+
         let id = stable_session_id(config);
         let sap = if config.sap {
             outputs
@@ -446,7 +426,6 @@ impl Network {
         Ok(Self {
             ptp,
             outputs,
-            secondary,
             sap,
             id,
         })
@@ -460,7 +439,7 @@ impl Network {
     ) -> Result<(), Failure> {
         let mut stream = Stream::new(
             run.config.channels,
-            self.outputs.len() + self.secondary.len(),
+            self.outputs.len(),
             run.config.timing,
         );
         stream.version = initial_session_version();
@@ -742,11 +721,6 @@ impl Network {
             .iter()
             .enumerate()
             .map(|(i, output)| {
-                let secondary_port = if run.config.redundant {
-                    Some(output.flow.destination.port() + 2)
-                } else {
-                    None
-                };
                 let sdp = sdp::describe(
                     &run.config.name,
                     output,
@@ -756,7 +730,6 @@ impl Network {
                     self.id.wrapping_add(i as u64),
                     stream.version,
                     run.config.timing,
-                    secondary_port,
                 );
                 Description {
                     hash: sdp::crc16(sdp.as_bytes()),
@@ -846,7 +819,7 @@ impl Network {
         let mut c = lock(&run.counters);
         c.late = c.late.saturating_add(frames);
         c.dropped = c.dropped.saturating_add(discarded);
-        for output in self.outputs.iter_mut().chain(self.secondary.iter_mut()) {
+        for output in self.outputs.iter_mut() {
             output.drop_slots(dropped);
         }
     }
@@ -879,11 +852,7 @@ impl Network {
         let mut bytes = 0;
         let mut errors = 0;
         let mut fatal = None;
-        for (channel, output) in self
-            .outputs
-            .iter_mut()
-            .chain(self.secondary.iter_mut())
-            .enumerate()
+        for (channel, output) in self.outputs.iter_mut().enumerate()
         {
             match output.send(stamp, &stream.samples[..len], run.config.channels) {
                 Ok(size) => {
@@ -1159,7 +1128,6 @@ mod tests {
             sap_destination: std::net::Ipv4Addr::new(224, 2, 127, 254),
             timing: PacketTiming::new(48_000, 1_000).unwrap(),
             encoding: Encoding::L24,
-            redundant: false,
         }
     }
 

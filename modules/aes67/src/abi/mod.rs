@@ -17,17 +17,13 @@ use std::{
 };
 
 /// AES67 media-profile convention: a sender offers streams of 1-8 channels
-/// (AES67-2023 sec 7.3 line 1556-1558). flow_mode=standard enforces this;
-/// flow_mode=extension allows a wider single flow as an explicit EXTENSION.
+/// (AES67-2023 sec 7.3 line 1556-1558). This sender always uses that profile;
+/// the 1440-byte payload budget can only lower the per-flow count further.
 const STANDARD_FLOW_CHANNELS: usize = 8;
-/// Hard per-flow ceiling for extension mode. 64 is the RAVENNA LKM ceiling;
-/// the 1440-byte payload budget normally binds earlier.
-const EXTENSION_FLOW_CHANNELS: usize = 64;
 /// Total per-session channel ceiling.
 const MAX_CHANNELS: usize = 256;
 const MAX_FLOWS: usize = 8;
 const DEFAULT_PORT: u16 = 5004;
-const DEFAULT_SECONDARY_OFFSET: u16 = 2;
 const DEFAULT_DEST: [u8; 4] = [239, 69, 0, 1];
 const DEFAULT_TTL: u8 = 32;
 const DEFAULT_SAP_INTERVAL_MS: u32 = 30_000;
@@ -50,9 +46,9 @@ pub struct FlowV1 {
     pub reserved: [u8; 2],
 }
 
-/// Original 128-byte configuration. The two former reserved bytes now select
-/// the flow mode (0 standard, 1 extension) and ST 2022-7 redundancy
-/// (0/1); old callers passed zero, which selects the standard AES67 profile.
+/// Original 128-byte configuration. The trailing two bytes are reserved and
+/// must be zero; they previously selected an extension flow mode and ST 2022-7
+/// redundancy, both removed from this sender.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ConfigV1 {
@@ -87,8 +83,7 @@ pub struct ConfigV1 {
     pub input_channels: u32,
     pub default_payload_type: u8,
     pub default_source_filter: u8,
-    pub flow_mode: u8,
-    pub redundant: u8,
+    pub reserved: [u8; 2],
 }
 
 /// Extended configuration carrying packet time, encoding and the standard
@@ -106,8 +101,7 @@ pub struct ConfigV2 {
     /// SAP announcement group; all zero selects RFC 2974's 224.2.127.254.
     pub sap_address: [u8; 4],
     pub bit_depth: u8,
-    pub port_policy: u8,
-    pub reserved: [u8; 6],
+    pub reserved: [u8; 7],
 }
 
 impl ConfigV2 {
@@ -278,11 +272,10 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
         frames_per_packet,
         sap_address,
         bit_depth,
-        port_policy,
     ) = match revision {
         Revision::V3 => {
             let v3 = unsafe { &*raw.cast::<ConfigV3>() };
-            if v3.reserved != [0; 6] || v3.base.reserved != [0; 6] {
+            if v3.reserved != [0; 6] || v3.base.reserved != [0; 7] {
                 return None;
             }
             (
@@ -292,12 +285,11 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
                 v3.base.frames_per_packet,
                 v3.base.sap_address,
                 v3.base.bit_depth,
-                v3.base.port_policy,
             )
         }
         Revision::V2 => {
             let v2 = unsafe { &*raw.cast::<ConfigV2>() };
-            if v2.reserved != [0; 6] {
+            if v2.reserved != [0; 7] {
                 return None;
             }
             (
@@ -307,10 +299,9 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
                 v2.frames_per_packet,
                 v2.sap_address,
                 v2.bit_depth,
-                v2.port_policy,
             )
         }
-        Revision::V1 => (unsafe { &*raw }, 0, 0, 0, DEFAULT_SAP_ADDRESS, 0, 0),
+        Revision::V1 => (unsafe { &*raw }, 0, 0, 0, DEFAULT_SAP_ADDRESS, 0),
     };
     // PTP topology fields: only the 168-byte revision carries them.
     let (
@@ -344,9 +335,6 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
         || base.sap > 1
         || base.ptp_domain > 127
         || base.default_source_filter > 1
-        || base.flow_mode > 1
-        || base.redundant > 1
-        || port_policy > 1
         || ptp_gm_capable > 1
     {
         return None;
@@ -379,8 +367,6 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
     if !(1_000..=300_000).contains(&sap_interval_ms) || !sap_address.is_multicast() {
         return None;
     }
-    let flow_mode = base.flow_mode;
-    let redundant = base.redundant == 1;
     let mode = match base.timestamping {
         0 => TimestampMode::Auto,
         1 => TimestampMode::Software,
@@ -462,11 +448,8 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
     let payload_type = fallback(base.default_payload_type, 96);
     let source_interface = Ipv4Addr::from(base.default_src_interface_ip);
     // AES67 sec 6.3 line 1332-1333: RTP default port 5004 (RTCP 5005). This
-    // sender allocates RTP media ports only; redundant legs use port + 2
-    // (5006), the standard secondary-port convention used by the daemon.
-    if !even_port(base_port)
-        || redundant && base_port.checked_add(DEFAULT_SECONDARY_OFFSET).is_none()
-    {
+    // sender allocates RTP media ports only; every flow uses the base port.
+    if !even_port(base_port) {
         return None;
     }
     if ttl == 0 || !(96..=127).contains(&payload_type) {
@@ -477,15 +460,8 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
     if fit == 0 {
         return None;
     }
-    // flow_mode: 0 = standard (AES67 1-8 channels per flow), 1 = extension
-    // (fill each flow to the 1440-byte payload limit, then split).
-    let standard_cap = STANDARD_FLOW_CHANNELS.min(fit);
-    let extension_cap = EXTENSION_FLOW_CHANNELS.min(fit);
-    let flow_cap = if flow_mode == 1 {
-        extension_cap
-    } else {
-        standard_cap
-    };
+    // AES67 1-8 channels per flow, lowered by the 1440-byte payload budget.
+    let flow_cap = STANDARD_FLOW_CHANNELS.min(fit);
     let base_ssrc = if base.ssrc_base == 0 {
         random_ssrc_base()
     } else {
@@ -495,20 +471,10 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
 
     let mut flows: Vec<Flow> = Vec::with_capacity(MAX_FLOWS);
     if flow_count == 0 {
-        // Module-derived plan: standard keeps 1-8 channels per flow; extension
-        // packs to the 1440-byte payload ceiling and only splits when needed.
-        let plan = match flow_mode {
-            0 => plan_flows(channels, fit, standard_cap)?,
-             // Explicit single-flow extension mode: up to 16 channels in one
-            // flow, still gated by the 1440-byte payload budget (fit).
-            1 => plan_flows(channels, fit, extension_cap)?,
-            _ => return None,
-        };
+        // AES67 1-8 channels per flow, lowered by the 1440-byte payload budget.
+        let plan = plan_flows(channels, fit, flow_cap)?;
+
         if plan.len() > MAX_FLOWS {
-            return None;
-        }
-        if plan.len() > 1 && !default_dest.is_multicast() {
-            // Strict port policy cannot derive unique unicast destinations.
             return None;
         }
         let mut offset = 0;
@@ -516,13 +482,20 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
             if count == 0 || count > flow_cap {
                 return None;
             }
-            let destination = if default_dest.is_multicast() {
-                add_group(default_dest, index)?
+            // Multicast: flow k gets group base + k on the shared 5004 port.
+            // Unicast: same destination, flow k gets base + k (even ports).
+            let (destination, port) = if default_dest.is_multicast() {
+                (add_group(default_dest, index)?, base_port)
             } else {
-                default_dest
+                // Even media ports only (the odd neighbour is RTCP).
+                let port = u16::try_from(usize::from(base_port) + 2 * index).ok()?;
+                if !even_port(port) {
+                    return None;
+                }
+                (default_dest, port)
             };
             flows.push(Flow {
-                destination: SocketAddrV4::new(destination, base_port),
+                destination: SocketAddrV4::new(destination, port),
                 interface: source_interface,
                 ttl,
                 ssrc: base_ssrc.wrapping_add(index as u32),
@@ -560,7 +533,6 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
                 || row.reserved != [0; 2]
                 || !(96..=127).contains(&pt)
                 || !even_port(port)
-                || port_policy == 0 && port != base_port
             {
                 return None;
             }
@@ -620,7 +592,6 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
         sap_destination: sap_address,
         timing,
         encoding,
-        redundant,
     })
 }
 #[unsafe(no_mangle)]

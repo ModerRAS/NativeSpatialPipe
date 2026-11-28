@@ -21,27 +21,22 @@ pub const NS_PER_S: i128 = 1_000_000_000;
 /// is 1440 bytes on the standard 1500-byte Ethernet MTU.
 pub const MAX_RTP_PAYLOAD: usize = 1440;
 
-/// Sampling rates this sender implements. 48 kHz is mandatory (AES67-2023
-/// sec 7.1 line 1416), 44.1 and 96 kHz are recommended (line 1416), and the
-/// 88.2/176.4/192 kHz rows are RAVENNA-family extensions beyond AES67.
-pub const SUPPORTED_SAMPLE_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+/// Sampling rates this sender implements: only the AES67 mandatory 48 kHz
+/// (AES67-2023 sec 7.1 line 1416). The renderer path does not resample, so
+/// every other rate would be accepted and then rejected at configure time.
+pub const SUPPORTED_SAMPLE_RATES: [u32; 1] = [48_000];
 
-/// Packet times offered by this sender, in microseconds. The AES67-2023
-/// Table 2 (lines 1486-1550) names 125 us, 250 us, 1 ms and 4 ms; 500 us and
-/// 2 ms are "additional packet times" permitted by sec 7.2.2 (line 1484).
-pub const SUPPORTED_PACKET_TIMES_US: [u32; 7] = [125, 250, 333, 500, 1_000, 2_000, 4_000];
+/// Packet times offered by this sender, in microseconds: the mandated 1 ms
+/// media profile and the optional 4 ms row (AES67-2023 Table 2, lines
+/// 1532-1545). 125/250/333/500/2000 us were removed: they had no verified
+/// receiver and only added unit conversions.
+pub const SUPPORTED_PACKET_TIMES_US: [u32; 2] = [1_000, 4_000];
 
-/// Samples per packet at the 1FS rate of a sampling-rate family. AES67-2023
-/// Table 2 (lines 1486-1550) names 6, 12, 16, 48 and 192 samples; 24 (500 us)
-/// and 96 (2 ms) are additional packet times permitted by sec 7.2.2 line 1484.
+/// Samples per packet at 48 kHz: 48 at 1 ms, 192 at 4 ms (AES67-2023 Table 2,
+/// lines 1532-1545).
 fn base_samples(packet_time_us: u32) -> Option<u32> {
     match packet_time_us {
-        125 => Some(6),
-        250 => Some(12),
-        333 => Some(16),
-        500 => Some(24),
         1_000 => Some(48),
-        2_000 => Some(96),
         4_000 => Some(192),
         _ => None,
     }
@@ -51,17 +46,9 @@ fn base_samples(packet_time_us: u32) -> Option<u32> {
 /// 96 samples at 96 kHz (AES67-2023 sec 7.2.1, lines 1473-1476).
 pub const AES67_1MS_SAMPLES: u32 = 48;
 
-/// The sampling-rate family a rate belongs to. AES67 defines the 1 ms packet
-/// as 48 samples at the base rate of the family (48 kHz or 44.1 kHz), and the
-/// higher rates scale that count by the family multiplier.
+/// The sampling-rate family base. Only the 48 kHz family is implemented.
 fn family_base(rate: u32) -> Option<u32> {
-    if rate % 44_100 == 0 {
-        Some(44_100)
-    } else if rate % 48_000 == 0 {
-        Some(48_000)
-    } else {
-        None
-    }
+    (rate == 48_000).then_some(48_000)
 }
 
 /// Exact rational packet grid for one stream mode.
@@ -406,70 +393,50 @@ mod tests {
 
     #[test]
     fn packet_timing_matches_aes67_table_2() {
-        // AES67-2023 Table 2 lines 1492-1544.
-        let cases = [
-            (48_000, 125, 6),
-            (48_000, 333, 16),
-            (44_100, 333, 16),
-            (96_000, 333, 32),
-            (192_000, 333, 64),
-            (48_000, 250, 12),
-            (48_000, 500, 24),
-            (48_000, 1_000, 48),
-            (48_000, 2_000, 96),
-            (48_000, 4_000, 192),
-            (44_100, 125, 6),
-            (44_100, 250, 12),
-            (44_100, 1_000, 48),
-            (44_100, 4_000, 192),
-            (96_000, 125, 12),
-            (96_000, 1_000, 96),
-            (192_000, 125, 24),
-            (192_000, 1_000, 192),
-            (88_200, 1_000, 96),
-            (176_400, 1_000, 192),
-        ];
+        // This sender offers the 1 ms profile and the optional 4 ms row only.
+        let cases = [(48_000, 1_000, 48), (48_000, 4_000, 192)];
         for (rate, ptime, samples) in cases {
             let timing = PacketTiming::new(rate, ptime).unwrap();
-            assert_eq!(
-                timing.samples_per_packet(),
-                samples,
-                "{rate} Hz / {ptime} us"
-            );
+            assert_eq!(timing.samples_per_packet(), samples, "{rate} Hz / {ptime} us");
         }
-        // The 44.1 kHz 1 ms packet is 48/44100 s, not 1.000 ms.
-        let timing = PacketTiming::new(44_100, 1_000).unwrap();
-        assert!((timing.actual_packet_time_us() - 1088.435_374).abs() < 0.001);
-        assert!((1_000_000.0 / timing.actual_packet_time_us() - 918.75).abs() < 0.001);
-        // Unsupported rates are rejected (352.8/384 are outside this sender).
-        assert!(PacketTiming::new(352_800, 1_000).is_none());
-        assert!(PacketTiming::new(48_000, 300).is_none());
-        let third = PacketTiming::new(48_000, 333).unwrap();
-        assert!((third.actual_packet_time_us() - 333.333_333).abs() < 0.001);
+        // Everything else is rejected at the boundary, not at configure time.
+        for (rate, ptime) in [
+            (44_100, 1_000),
+            (96_000, 1_000),
+            (192_000, 1_000),
+            (352_800, 1_000),
+            (48_000, 125),
+            (48_000, 333),
+            (48_000, 500),
+            (48_000, 2_000),
+            (48_000, 300),
+        ] {
+            assert!(PacketTiming::new(rate, ptime).is_none(), "{rate} Hz / {ptime} us");
+        }
+        let timing = PacketTiming::new(48_000, 4_000).unwrap();
+        assert!((timing.actual_packet_time_us() - 4_000.0).abs() < 0.001);
     }
 
     #[test]
     fn rational_grid_never_drifts_and_timestamps_step_by_samples() {
-        // 44.1 kHz / 1 ms: 48 samples per packet, 918.75 packets/s.
-        let timing = PacketTiming::new(44_100, 1_000).unwrap();
-        let mut timestamp = timing.timestamp(0);
-        for slot in 0..918_750 {
-            assert_eq!(timing.timestamp(slot), timestamp);
-            timestamp = timestamp.wrapping_add(48);
+        // 48 kHz / 1 ms: 48 samples per packet, 1000 packets/s, 1 ms deadlines.
+        let timing = PacketTiming::new(48_000, 1_000).unwrap();
+        for slot in [0_i128, 1, 999, 1_000, 3_600_000] {
+            assert_eq!(timing.deadline(slot), slot * NS_PER_MS);
+            assert_eq!(timing.timestamp(slot), (slot * 48) as u32);
+            assert_eq!(timing.slot_at(slot * NS_PER_MS), slot);
         }
-        // One hour contains exactly 3600 * 44100 samples: the deadline of the
-        // last slot stays within one ns of the exact rational value.
-        let slots = 3600 * 44_100 / 48;
-        let exact = slots * i128::from(timing.samples_per_packet()) * NS_PER_S
-            / i128::from(timing.sample_rate());
-        assert!((timing.deadline(slots) - exact).abs() < 1);
+        // One hour contains exactly 3600 * 48000 samples; the last deadline
+        // stays on the exact millisecond grid.
+        let slots = 3600 * 48_000 / 48;
+        assert_eq!(timing.deadline(slots), slots * NS_PER_MS);
 
-        // 48 kHz / 125 us: 6 samples every 125000 ns exactly.
-        let fast = PacketTiming::new(48_000, 125).unwrap();
-        for slot in [0_i128, 1, 7, 8, 9, 12345] {
-            assert_eq!(fast.deadline(slot), slot * 125_000);
-            assert_eq!(fast.timestamp(slot), (slot * 6) as u32);
-            assert_eq!(fast.slot_at(slot * 125_000), slot);
+        // 4 ms: 192 samples every 4 ms, and timestamps still step by samples.
+        let slow = PacketTiming::new(48_000, 4_000).unwrap();
+        for slot in [0_i128, 1, 250, 900_000] {
+            assert_eq!(slow.deadline(slot), slot * 4 * NS_PER_MS);
+            assert_eq!(slow.timestamp(slot), (slot * 192) as u32);
+            assert_eq!(slow.slot_at(slot * 4 * NS_PER_MS), slot);
         }
     }
 }
