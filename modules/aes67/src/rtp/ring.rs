@@ -56,6 +56,9 @@ impl Ring {
     pub fn frames(&self) -> usize {
         self.samples.len() / self.channels
     }
+    pub fn capacity_frames(&self) -> usize {
+        self.capacity_frames
+    }
     pub fn clear(&mut self) {
         self.samples.clear();
         self.next_host = None;

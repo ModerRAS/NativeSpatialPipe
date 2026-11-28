@@ -85,8 +85,9 @@ pub struct ConfigV1 {
     pub reserved: [u8; 2],
 }
 
-/// Extended configuration carrying packet time, encoding and the standard
-/// port policy. Callers pass struct_size = sizeof(NspAes67Config) (144).
+/// Extended configuration carrying packet time, encoding and SAP behavior.
+/// Callers pass struct_size = sizeof(NspAes67Config) (168); 152 is accepted
+/// for this revision's prefix and 128 for the original revision.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ConfigV2 {
@@ -608,6 +609,39 @@ pub unsafe extern "C" fn nsp_aes67_counters(handle: *mut Session, out: *mut Coun
         return session::INVALID;
     }
     unsafe { out.write(handle.counters()) };
+    0
+}
+
+/// Ring health. EXTENSION: the pre-existing Counters struct is size-stable, so
+/// re-anchors and queue depth get their own function instead of new fields.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct RingStatsV1 {
+    pub resyncs: u64,
+    pub queued_frames: u64,
+    pub capacity_frames: u64,
+    pub reserved: u64,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nsp_aes67_ring_stats(handle: *mut Session, out: *mut RingStatsV1) -> i32 {
+    let Some(handle) = (unsafe { handle.as_ref() }) else {
+        return session::INVALID;
+    };
+    if out.is_null() {
+        return session::INVALID;
+    }
+    let Some((resyncs, queued_frames, capacity_frames)) = handle.ring_stats() else {
+        return session::STATE;
+    };
+    unsafe {
+        out.write(RingStatsV1 {
+            resyncs,
+            queued_frames,
+            capacity_frames,
+            reserved: 0,
+        })
+    };
     0
 }
 

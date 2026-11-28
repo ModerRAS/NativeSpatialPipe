@@ -101,7 +101,13 @@ The SDP emits a=clock-domain:PTPv2 <domain>, a=ts-refclk:ptp=IEEE1588-2008:<GMID
 
 ### Status reporting
 
-The sender no longer writes a periodic diagnostics file: a 1 Hz write stalled the pacing loop and turned file I/O jitter into packet loss. The ABI exports nsp_aes67_counters and nsp_aes67_ptp_status remain, and the scheduler logs one line at the end of a session (or on failure) with sent/silent/dropped/late packets, RTP bytes, lock state and the PTP source/reason. Packet captures remain the way to inspect individual announcements.
+The sender no longer writes a periodic diagnostics file: a 1 Hz write stalled the pacing loop and turned file I/O jitter into packet loss. The ABI exports nsp_aes67_counters, nsp_aes67_ptp_status and nsp_aes67_ring_stats remain, and the scheduler logs three lines at the end of a session (or on failure):
+
+- `AES67 summary` with sent/silent/dropped/late packets, RTP bytes and lock state;
+- `AES67 ring` with re-anchors (drop-the-backlog resyncs), the queue depth left and the ring capacity;
+- `AES67 blocks` with the producer block count, how many blocks arrived more than 1 ms late, and the minimum/maximum gap between blocks. This is what says whether one packet of prebuffer is enough; `late=0` and a maximum gap near the 10 ms block period mean the cushion has headroom.
+
+The PTP state is a fourth line (`AES67 ptp`) with role, source, domain and reason. Packet captures remain the way to inspect individual announcements.
 
 The module supplies one SDP description per flow (RFC 4566, RFC 7273) while locked and during holdover; SAP announcements carry it.
 

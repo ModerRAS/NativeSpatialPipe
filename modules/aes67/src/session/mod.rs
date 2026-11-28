@@ -296,6 +296,20 @@ impl Session {
         lock(&self.events).pop_front()
     }
 
+    /// Re-anchors, queued frames and capacity. Read before stop: the ring lives
+    /// with the worker, and Counters has a last-value fallback while this does
+    /// not.
+    pub fn ring_stats(&self) -> Option<(u64, u64, u64)> {
+        let handle = lock(&self.audio_handle);
+        let run = handle.as_ref()?;
+        let audio = lock(&run.audio);
+        Some((
+            audio.ring.resyncs(),
+            audio.ring.frames() as u64,
+            audio.ring.capacity_frames() as u64,
+        ))
+    }
+
     pub fn counters(&self) -> Counters {
         let worker = lock(&self.worker);
         worker

@@ -506,7 +506,7 @@ pub fn run(args: []const []const u8, root: []const u8) !void {
         const target = if (route_pcm) &pcm.?.pipeline.? else &pipelines[source];
         aes67 = try aes67_module.Session.open(root, settings);
         try aes67.?.start();
-        try target.bindAes67(settings.processingConfig(), aes67.?.submit_leased, aes67.?.handle);
+        try target.bindAes67(settings.processingConfig(), &aes67_module.Interop.submit, aes67.?.interopContext());
         aes67_pipeline = target;
         if (!route_pcm) aes67_source = source;
     }
@@ -753,6 +753,15 @@ fn logAes67Summary(session: *aes67_module.Session) void {
     if (diag.counters) |counters| {
         std.log.info("AES67 summary packets={d} silent={d} dropped={d} late={d} errors={d} bytes={d} locked={d}", .{
             counters.packets, counters.silent, counters.dropped, counters.late, counters.errors, counters.bytes, counters.locked,
+        });
+    }
+    if (session.ringStats()) |ring| {
+        std.log.info("AES67 ring resyncs={d} queued={d} capacity={d}", .{ ring.resyncs, ring.queued_frames, ring.capacity_frames });
+    }
+    const timing = session.timing();
+    if (timing.blocks > 0) {
+        std.log.info("AES67 blocks={d} late={d} min_gap_us={d} max_gap_us={d}", .{
+            timing.blocks, timing.late_blocks, timing.min_gap_ns / 1_000, timing.max_gap_ns / 1_000,
         });
     }
     if (diag.ptp) |p| {
