@@ -12,7 +12,7 @@ export const deviceChannels=value=>value.outputBackend==='wasapi'?['L','R']:layo
 // framesPerPacket is a LEGACY key (the backend still accepts it when it agrees
 // with sampleRate/ptimeUs); the editor drives packetization through
 // aes67.ptimeUs and strips the legacy field on load so the two can never drift.
-export const aes67Defaults={ptimeUs:1000,payloadType:96,ssrc:0,srcInterfaceIp:'',ptpDomain:0,ringPackets:64,prebufferFrames:480,ttl:32,flowMode:'standard',portPolicy:'strict',sapAddress:'',sapIntervalMs:30000};
+export const aes67Defaults={ptimeUs:1000,payloadType:96,ssrc:0,srcInterfaceIp:'',ptpDomain:0,ttl:32,sapAddress:'',sapIntervalMs:30000};
 // One AES67 RTP flow carries at most 8 L24 channels (48 frames x 8 ch x 3 B
 // = 1152 B <= the 1440 B RFC 3550 budget). The backend accepts 1-8 explicit
 // flows whose contiguous channel offsets sum to the layout channel count; the
@@ -20,27 +20,25 @@ export const aes67Defaults={ptimeUs:1000,payloadType:96,ssrc:0,srcInterfaceIp:''
 // playback.json (aes67.flows), addresses are never derived at runtime, and the
 // removed top-level destIp/port mirror is rejected as a legacy format.
 export const aes67MaxFlowChannels=8;
-// AES67-2023 Table 2 packet counts at the 1FS family rate (48 kHz and 44.1 kHz
-// both use these rows; 88.2/96/176.4/192 kHz scale by rate/base). The editor
-// exposes the same list the scheduler accepts (aes67_config.zig).
-export const aes67PtimeFrames={125:6,250:12,333:16,500:24,1000:48,2000:96,4000:192};
+// The scheduler accepts the 1 ms media profile and the optional 4 ms row only
+// (aes67_config.zig supported_packet_times_us).
+export const aes67PtimeFrames={1000:48,4000:192};
 export const aes67Ptimes=Object.keys(aes67PtimeFrames).map(Number);
 export function aes67SamplesPerPacket(rate,ptimeUs){
  const base=aes67PtimeFrames[Number(ptimeUs)];if(!base)return null;
- const family=rate%48000===0?48000:rate%44100===0?44100:null;if(!family)return null;
- return base*Math.round(rate/family);
+ // The scheduler only runs at the AES67 mandatory 48 kHz.
+ if(Number(rate)!==48000)return null;
+ return base;
 }
-// 44.1 kHz family defaults to L16 (AES67-2023 7.1); every other family the
-// editor can select uses L24. The editor does not expose codec yet.
-export function aes67CodecBytes(rate){return rate%44100===0?2:3;}
-// standard keeps the AES67 media profile (<=8 channels per flow); extension
-// packs each flow to the 1440-byte RTP payload budget and may use up to 16
-// channels per flow. This mirrors aes67_config.zig maxChannelsPerFlow.
+// The editor does not expose the codec; the scheduler defaults to L24.
+export function aes67CodecBytes(rate){return 3;}
+// AES67 media profile: at most 8 channels per flow, lowered by the 1440-byte
+// RTP payload budget (4 ms L24 fits only two channels). Mirrors
+// aes67_config.zig maxChannelsPerFlow.
 export function aes67MaxChannelsPerFlow(aes){
  const rate=Number(aes?.sampleRate??48000),samples=aes67SamplesPerPacket(rate,aes?.ptimeUs??1000);
  if(!samples)return aes67MaxFlowChannels;
- if(aes?.flowMode!=='extension')return aes67MaxFlowChannels;
- return Math.max(1,Math.min(16,Math.floor(1440/(samples*aes67CodecBytes(rate)))));
+ return Math.max(1,Math.min(aes67MaxFlowChannels,Math.floor(1440/(samples*aes67CodecBytes(rate)))));
 }
 // Optional wire-order permutation example: the 9.1.6 renderer order mapped onto
 // the 16ch container order. Transmitted channel k carries source channel
@@ -103,10 +101,14 @@ export function prepare(config,id){
   value.outputBackend??='asio';normalizeSourcePolicy(value);value.aoip??={interfaceIp:'',masterIp:'',mac:'',name:'NSP Native AoIP',prebufferFrames:960,txLatencyUs:4000,framesPerPacket:32};value.aoip.name??='NSP Native AoIP';value.aoip.prebufferFrames??=960;value.aoip.txLatencyUs??=4000;value.aoip.framesPerPacket??=32;
   // The scheduler validates the AES67 block even while another backend is
   // selected, so normalise it in place instead of dropping or recreating it.
-  if(value.aes67&&typeof value.aes67==='object'){value.aes67={...aes67Defaults,...value.aes67};delete value.aes67.framesPerPacket;}
+  if(value.aes67&&typeof value.aes67==='object'){value.aes67={...aes67Defaults,...value.aes67};delete value.aes67.framesPerPacket;for(const key of ['flowMode','portPolicy','ringPackets','prebufferFrames','redundant'])delete value.aes67[key];}
   else if(value.outputBackend==='aes67')value.aes67={...aes67Defaults,flows:proposeAes67Flows(layoutFor(value.outputLayout).channels.length)};
-  if(value.aes67?.ptp==null&&value.aes67)value.aes67.ptp={domain:value.aes67.ptpDomain,lockTimeoutMs:5000,timestamping:'auto',mode:'slave',priority1:128,priority2:128,announceTimeoutMs:6000,gmCapable:false,gmUtcOffset:null};
-  else if(value.aes67?.ptp&&typeof value.aes67.ptp==='object'&&!Array.isArray(value.aes67.ptp))value.aes67.ptp={domain:0,lockTimeoutMs:5000,timestamping:'auto',mode:'slave',priority1:128,priority2:128,announceTimeoutMs:6000,gmCapable:false,gmUtcOffset:null,...value.aes67.ptp};
+  if(value.aes67?.ptp==null&&value.aes67)value.aes67.ptp={domain:value.aes67.ptpDomain,lockTimeoutMs:5000,timestamping:'auto'};
+  else if(value.aes67?.ptp&&typeof value.aes67.ptp==='object'&&!Array.isArray(value.aes67.ptp))value.aes67.ptp={domain:0,lockTimeoutMs:5000,timestamping:'auto',...value.aes67.ptp};
+  // Removed knobs: GM/auto mode, BMCA priorities, extension packing, port
+  // policy, and the latency buffers. Drop them on load so old files cannot
+  // reintroduce settings the backend now ignores.
+  if(value.aes67&&typeof value.aes67==='object')for(const key of ['flowMode','portPolicy','ringPackets','prebufferFrames','redundant'])delete value.aes67[key];
   value.recording??={};value.recording.pcm??=false;value.recording.telemetrySnapshots??=false;value.recording.rawStreamStats??=false;
   if(value.notebookFilterFile&&!value.lsac){
    value.lsac={enabled:true,filterFile:value.notebookFilterFile,virtualBass:value.notebookVirtualBass,loudness:value.outputProcessing?.loudness};
@@ -269,14 +271,10 @@ export function aes67HasUserData(aes){
  if(aes.basePort!=null&&Number(aes.basePort)!==5004)return true;
  if(aes.sampleRate!=null&&Number(aes.sampleRate)!==48000)return true;
  if(aes.ptimeUs!=null&&Number(aes.ptimeUs)!==1000)return true;
- if(aes.flowMode&&aes.flowMode!=='standard')return true;
- if(aes.portPolicy&&aes.portPolicy!=='strict')return true;
  if(aes.payloadType!=null&&Number(aes.payloadType)!==96)return true;
  if(aes.ssrc!=null&&Number(aes.ssrc)!==0)return true;
  if(aes.ttl!=null&&Number(aes.ttl)!==32)return true;
- if(aes.ringPackets!=null&&Number(aes.ringPackets)!==64)return true;
- if(aes.prebufferFrames!=null&&Number(aes.prebufferFrames)!==480)return true;
- const ptpDefaults={mode:'slave',domain:0,lockTimeoutMs:5000,timestamping:'auto',priority1:128,priority2:128,announceTimeoutMs:6000,gmCapable:false,gmUtcOffset:null};
+ const ptpDefaults={domain:0,lockTimeoutMs:5000,timestamping:'auto'};
  if(aes.ptp&&typeof aes.ptp==='object')for(const [key,value]of Object.entries(ptpDefaults)){const current=aes.ptp[key];if(current!==undefined&&current!==null&&current!==value)return true;}
  if(String(aes.ptpGmid??'').trim())return true;
  if(Array.isArray(aes.flows))for(const flow of aes.flows){
@@ -309,10 +307,8 @@ export function aes67BlockProblems(aes,channels){
  // ptimeUs drives packetization; the LEGACY framesPerPacket key is accepted
  // only when it agrees with the derived sample count. The editor removes it.
  const samples=aes67SamplesPerPacket(Number(aes?.sampleRate??48000),aes?.ptimeUs??1000);
- if(samples===null)problems.push({path:'aes67.ptimeUs',message:'AES67 ptimeUs 必须是 125、250、333、500、1000、2000 或 4000 微秒'});
+ if(samples===null)problems.push({path:'aes67.ptimeUs',message:'AES67 ptimeUs 必须是 1000 或 4000 微秒'});
  else if(Object.hasOwn(aes??{},'framesPerPacket')&&aes.framesPerPacket!==samples)problems.push({path:'aes67.framesPerPacket',message:'旧版 framesPerPacket（'+aes.framesPerPacket+'）与 ptimeUs 推导的每包帧数（'+samples+'）不一致，请删除该字段'});
- if(Object.hasOwn(aes??{},'flowMode')&&!['standard','extension'].includes(aes.flowMode))problems.push({path:'aes67.flowMode',message:'AES67 flowMode 必须是 standard 或 extension'});
- if(Object.hasOwn(aes??{},'portPolicy')&&!['strict','explicit'].includes(aes.portPolicy))problems.push({path:'aes67.portPolicy',message:'AES67 portPolicy 必须是 strict 或 explicit'});
  if(Object.hasOwn(aes??{},'sapAddress')&&String(aes.sapAddress??'')!==''&&!multicastIpv4(aes.sapAddress))problems.push({path:'aes67.sapAddress',message:'AES67 SAP 组必须是空或有效的组播 IPv4'});
  if(Object.hasOwn(aes??{},'sapIntervalMs')&&!intRange(aes.sapIntervalMs,1000,300000))problems.push({path:'aes67.sapIntervalMs',message:'AES67 SAP 间隔必须在 1000–300000 ms'});
  if(!intRange(aes?.payloadType,96,127))problems.push({path:'aes67.payloadType',message:'AES67 payloadType 必须在 96–127'});
@@ -334,16 +330,8 @@ export function aes67BlockProblems(aes,channels){
    if(Object.hasOwn(ptp,'domain')&&!intRange(ptp.domain,0,127))problems.push({path:'aes67.ptp.domain',message:'AES67 PTP domain 必须在 0–127'});
    if(Object.hasOwn(ptp,'lockTimeoutMs')&&!intRange(ptp.lockTimeoutMs,100,120000))problems.push({path:'aes67.ptp.lockTimeoutMs',message:'AES67 PTP 锁定超时必须在 100–120000 ms'});
    if(Object.hasOwn(ptp,'timestamping')&&!['auto','software','hardware'].includes(ptp.timestamping))problems.push({path:'aes67.ptp.timestamping',message:'AES67 PTP 时间戳模式必须是 auto、software 或 hardware'});
-   if(Object.hasOwn(ptp,'mode')&&!['slave','auto','gm','local'].includes(ptp.mode))problems.push({path:'aes67.ptp.mode',message:'AES67 PTP 模式必须是 slave、auto、gm 或 local'});
-   if(Object.hasOwn(ptp,'priority1')&&!intRange(ptp.priority1,0,255))problems.push({path:'aes67.ptp.priority1',message:'AES67 PTP priority1 必须在 0–255'});
-   if(Object.hasOwn(ptp,'priority2')&&!intRange(ptp.priority2,0,255))problems.push({path:'aes67.ptp.priority2',message:'AES67 PTP priority2 必须在 0–255'});
-   if(Object.hasOwn(ptp,'announceTimeoutMs')&&!intRange(ptp.announceTimeoutMs,1000,60000))problems.push({path:'aes67.ptp.announceTimeoutMs',message:'AES67 PTP announce 超时必须在 1000–60000 ms'});
-   if(Object.hasOwn(ptp,'gmCapable')&&typeof ptp.gmCapable!=='boolean')problems.push({path:'aes67.ptp.gmCapable',message:'AES67 PTP gmCapable 必须是布尔值'});
-   if(Object.hasOwn(ptp,'gmUtcOffset')&&ptp.gmUtcOffset!==null&&!intRange(ptp.gmUtcOffset,0,127))problems.push({path:'aes67.ptp.gmUtcOffset',message:'AES67 PTP gmUtcOffset 必须为 null 或 0–127'});
   }
  }
- if(!intRange(aes?.ringPackets,8,1024))problems.push({path:'aes67.ringPackets',message:'AES67 环形缓冲包数必须在 8–1024'});
- if(!intRange(aes?.prebufferFrames,48,48000)||(intRange(aes?.ringPackets,8,1024)&&intRange(aes?.prebufferFrames,0,1e9)&&aes.prebufferFrames>aes.ringPackets*48))problems.push({path:'aes67.prebufferFrames',message:'AES67 预缓冲必须在 48–48000 帧且不超过 ringPackets × 48'});
  if(!intRange(aes?.ttl,1,255))problems.push({path:'aes67.ttl',message:'AES67 组播 TTL 必须在 1–255'});
  // Multi-flow rows are validated like the backend does: contiguous channel
  // coverage of the layout, per-flow destination/port ranges and no duplicate
@@ -351,21 +339,24 @@ export function aes67BlockProblems(aes,channels){
  if(flows.length&&Number.isInteger(channels)&&flows.reduce((total,flow)=>total+Number(flow?.channels??0),0)!==channels)problems.push({path:'aes67.flows',message:'AES67 多流声道总数必须等于布局声道数'});
  let offset=0;
  const basePort=intRange(Number(aes?.basePort??5004),1024,65534)&&Number(aes?.basePort??5004)%2===0?Number(aes?.basePort??5004):5004;
- const strictPorts=(aes?.portPolicy??'strict')!=='explicit';
  const seen=new Set();
  const seenGroups=new Set();
  const seenSsrc=new Map();
  flows.forEach((flow,index)=>{
   if(!isAes67Destination(flow?.destIp))problems.push({path:'aes67.flows.'+index+'.destIp',message:'流 '+(index+1)+' 目标 IP 必须是有效的单播 IPv4 或组播组'});
-  // Mirror aes67_config.zig: RTP ports are 1024-65534 even; strict policy
-  // requires every flow to use the base port (5004 by default).
+  // Mirror aes67_config.zig: RTP ports are 1024-65534 even.
   if(!intRange(flow?.port,1024,65534)||Number(flow?.port)%2!==0)problems.push({path:'aes67.flows.'+index+'.port',message:'流 '+(index+1)+' 端口必须是 1024–65534 的偶数'});
-  else if(strictPorts&&Number(flow?.port)!==basePort)problems.push({path:'aes67.flows.'+index+'.port',message:'strict 端口策略要求所有流使用基准端口 '+basePort+'（可在高级设置改为 explicit）'});
   if(!intRange(flow?.channels,1,aes67MaxChannelsPerFlow(aes)))problems.push({path:'aes67.flows.'+index+'.channels',message:'流 '+(index+1)+' 声道必须在 1–'+aes67MaxChannelsPerFlow(aes)+'（当前打包模式）'});
   if(flow?.channelOffset!==offset)problems.push({path:'aes67.flows.'+index+'.channelOffset',message:'AES67 流声道偏移必须连续且从 0 开始'});
   offset+=Number(flow?.channels??0);
   if(!intRange(flow?.ssrc??0,0,4294967295))problems.push({path:'aes67.flows.'+index+'.ssrc',message:'流 '+(index+1)+' SSRC 必须在 0x0–0xFFFFFFFF'});
   const address=parseIpv4(flow?.destIp)?.join('.');
+  // Multicast flows share the base port and differ by group; unicast walks
+  // base + 2k (RTP keeps even media ports).
+  if(intRange(flow?.port,1024,65534)&&Number(flow?.port)%2===0){
+   if(multicastIpv4(address)&&Number(flow?.port)!==basePort)problems.push({path:'aes67.flows.'+index+'.port',message:'组播流必须使用基准端口 '+basePort+'，靠组播组区分'});
+   else if(!multicastIpv4(address)&&Number(flow?.port)!==basePort+2*index)problems.push({path:'aes67.flows.'+index+'.port',message:'单播流 '+(index+1)+' 的端口必须是基准端口再加 2×序号（'+basePort+'+'+(2*index)+'）'});
+  }
   if(multicastIpv4(address)){
    if(seenGroups.has(address))problems.push({path:'aes67.flows.'+index+'.destIp',message:'每条 AES67 组播流必须使用不同的目标组'});
    seenGroups.add(address);

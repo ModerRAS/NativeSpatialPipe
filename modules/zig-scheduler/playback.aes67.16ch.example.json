@@ -18,8 +18,6 @@
     "srcInterfaceIp": "192.0.2.63",
     "ptpGmid": "",
     "ptpDomain": 0,
-    "ringPackets": 256,
-    "prebufferFrames": 480,
     "ttl": 32,
     "sourceFilter": true,
     "flows": [

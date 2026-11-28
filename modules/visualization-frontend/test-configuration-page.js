@@ -170,33 +170,22 @@ try{
   assert.equal(insideDetails(input('aes67.srcInterfaceIp')),false,'source interface is a basic field');
   assert.equal(insideDetails(input('aes67.ptp.domain')),true,'PTP domain lives under advanced settings');
   assert.equal(insideDetails(input('aes67.ptimeUs')),true,'packet time lives under advanced settings');
-  assert.equal(insideDetails(input('aes67.flowMode')),true,'flow packing lives under advanced settings');
+  assert.equal(insideDetails(input('aes67.payloadType')),true,'payload type lives under advanced settings');
   assert.equal(insideDetails(input('sampleRate')),true,'sample rate lives under advanced settings');
   assert.equal(insideDetails(input('aes67.flows.0.destIp')),false,'the start group is a basic field');
   assert.equal(insideDetails(input('aes67.flows.0.port')),false,'the flow-1 port is a basic field');
  assert.equal(input('aes67.ptimeUs').value,'1000');
- assert.ok(input('aes67.ptimeUs').children.some(option=>option.value==='125'),'125 us is offered');
+ assert.deepEqual(input('aes67.ptimeUs').children.map(option=>option.value),['1000','4000'],'only 1 ms and 4 ms are offered');
  assert.equal(input('sampleRate').value,'48000');
  assert.ok(input('sampleRate').children.filter(option=>!option.disabled).length===1,'only 48 kHz is currently selectable');
- assert.ok(input('sampleRate').children.some(option=>option.value==='96000'&&option.disabled),'96 kHz is visible but disabled');
- assert.equal(input('aes67.flowMode').value,'standard');assert.equal(input('aes67.portPolicy').value,'strict');
+ assert.equal(input('sampleRate').children.length,1,'only 48 kHz is offered');
+ assert.equal(input('aes67.flowMode'),undefined,'flow packing mode was removed');assert.equal(input('aes67.portPolicy'),undefined,'port policy was removed');
  assert.equal(input('aes67.payloadType').value,'96');
- assert.equal(input('aes67.ringPackets').value,'64');assert.equal(input('aes67.prebufferFrames').value,'480');
- const hiddenAncestor=node=>{let item=node;while(item){if(item.hidden)return true;item=item.parentElement;}return false;};
- assert.equal(hiddenAncestor(input('aes67.ptp.priority1')),true,'GM-only fields stay hidden in slave mode');
- input('aes67.ptp.mode').value='gm';input('aes67.ptp.mode').listeners.change();
- assert.equal(hiddenAncestor(input('aes67.ptp.priority1')),false,'GM fields appear in gm mode');
- input('aes67.ptp.mode').value='slave';input('aes67.ptp.mode').listeners.change();
  assert.equal(input('sourcePolicy').value,'unified');
  assert.ok(!input('sourcePolicy').children.some(option=>option.value==='active'));
  assert.equal(input('aes67.ptp.domain').value,'0');
  assert.equal(input('aes67.ptp.lockTimeoutMs').value,'5000');
  assert.equal(input('aes67.ptp.timestamping').value,'auto');
- assert.equal(input('aes67.ptp.mode').value,'slave');
- assert.equal(input('aes67.ptp.announceTimeoutMs').value,'6000');
- assert.equal(input('aes67.ptp.priority1').value,'128');
- assert.equal(input('aes67.ptp.priority2').value,'128');
- assert.equal(input('aes67.ptp.gmUtcOffset').value,'');
  const blocked=saves;await element('configForm').listeners.submit({preventDefault(){}});
  assert.equal(saves,blocked,'invalid empty AES67 destination must not be saved');
  assert.match(element('result').textContent,/(校验未通过|validation failed)/i);
@@ -204,9 +193,6 @@ try{
  // Unicast multi-flow derives port 5006 for flow 2, so the default strict policy
  // cannot apply; the panel must expose that through the explicit policy and the
  // client-side check below.
- input('aes67.portPolicy').value='explicit';
- input('aes67.ringPackets').value='512';
- input('aes67.ptp.gmUtcOffset').value='5';
  input('sourcePolicy').value='fixed';input('sourcePolicy').listeners.change();
  assert.ok(input('sourceStream'));
  assert.equal(input('unifiedSlotProfile'),undefined);
@@ -215,23 +201,14 @@ try{
  assert.equal(playback.outputBackend,'aes67');
  assert.equal(playback.sourcePolicy,'fixed');
  assert.equal(playback.aes67.ptp.lockTimeoutMs,5000);
- assert.equal(playback.aes67.ptp.gmUtcOffset,5,'a typed UTC offset is saved as a number');
- input('aes67.ptp.gmUtcOffset').value='';
  await element('configForm').listeners.submit({preventDefault(){}});
- assert.equal(playback.aes67.ptp.gmUtcOffset,undefined,'clearing the UTC offset removes it (ARB)');
- const strictBlocked=saves;
- input('aes67.portPolicy').value='strict';
  await element('configForm').listeners.submit({preventDefault(){}});
- assert.equal(saves,strictBlocked,'strict policy with a non-base port must be rejected in the client');
- assert.match(element('result').textContent,/strict|基准端口/);
- input('aes67.portPolicy').value='explicit';
  await element('reload').onclick();
  assert.equal(input('sourcePolicy').value,'fixed');
  assert.ok(input('sourceStream'));
  assert.equal(playback.aes67.destIp,undefined,'E16: no top-level mirror in saved files');
  assert.equal(playback.aes67.port,undefined);
  assert.equal(playback.aes67.ssrc,1314082870);
- assert.equal(playback.aes67.ringPackets,512);
  assert.equal(playback.sampleRate,48000);
  assert.equal(playback.aes67.flows.length,2,'a 12ch save persists the universal 8+4 packing');
  assert.equal(playback.aes67.flows[1].destIp,'192.0.2.222');
@@ -270,11 +247,11 @@ try{
  assert.equal(playback.aes67.flows[0].destIp,'192.0.2.222');
  assert.equal(playback.aes67.flows[1].ssrc,0x1234ABCD);
  // Multicast auto allocation increments the group and defaults blank ports to 5004.
- input('aes67.flows.0.destIp').value='239.1.0.1';input('aes67.flows.0.port').value='5010';
+ input('aes67.flows.0.destIp').value='239.1.0.1';input('aes67.flows.0.port').value='5004';
  input('aes67.srcInterfaceIp').value='192.0.2.63';
  element('fields').querySelectorAll('button').find(item=>item.textContent==='重新自动分配流地址').listeners.click();
  assert.equal(input('aes67.flows.0.destIp').value,'239.1.0.1');
- assert.equal(input('aes67.flows.0.port').value,'5010');
+ assert.equal(input('aes67.flows.0.port').value,'5004');
  assert.equal(input('aes67.flows.1.destIp').value,'239.1.0.2');
  assert.equal(input('aes67.flows.1.port').value,'5004');
  assert.equal(input('aes67.flows.0.ssrc').title,'0x4E535036','effective SSRC preview is preserved');
@@ -309,31 +286,26 @@ try{
  assert.equal(playback.aes67.flows[1].channels,2,'the 10ch layout splits 8+2');
  assert.equal(playback.outputLayout,'5.1.4');
  assert.equal(playback.sourcePolicy,'fixed','layout changes preserve AES67 fixed source');
- // Advanced protocol controls: ptime drives packetization, extension packing
- // re-plans flows, and a failed save opens the advanced section automatically.
- input('outputLayout').value='9.1.6';input('outputLayout').listeners.change();
- input('aes67.flowMode').value='extension';input('aes67.flowMode').listeners.change();
- await element('configForm').listeners.submit({preventDefault(){}});
- assert.equal(playback.aes67.flowMode,'extension');
- assert.deepEqual(playback.aes67.flows.map(flow=>flow.channels),[10,6],'extension packs 16ch as 10+6 at 1 ms');
- input('aes67.ptimeUs').value='125';input('aes67.ptimeUs').listeners.change();
- await element('configForm').listeners.submit({preventDefault(){}});
- assert.equal(playback.aes67.ptimeUs,125);
- assert.deepEqual(playback.aes67.flows.map(flow=>flow.channels),[16],'125 us fits all 16 channels in one flow');
- assert.equal(playback.aes67.framesPerPacket,undefined,'the legacy frames key is not saved');
- input('aes67.flowMode').value='standard';input('aes67.flowMode').listeners.change();
- input('aes67.ptimeUs').value='1000';input('aes67.ptimeUs').listeners.change();
- await element('configForm').listeners.submit({preventDefault(){}});
- assert.deepEqual(playback.aes67.flows.map(flow=>flow.channels),[8,8]);
+// Advanced protocol controls: the packet time drives per-flow width. At 4 ms
+// each L24 flow fits only two channels, so 16ch becomes eight 2-channel flows.
+input('outputLayout').value='9.1.6';input('outputLayout').listeners.change();
+input('aes67.ptimeUs').value='4000';input('aes67.ptimeUs').listeners.change();
+await element('configForm').listeners.submit({preventDefault(){}});
+assert.equal(playback.aes67.ptimeUs,4000);
+assert.deepEqual(playback.aes67.flows.map(flow=>flow.channels),[2,2,2,2,2,2,2,2],'4 ms packs two L24 channels per flow');
+assert.equal(playback.aes67.framesPerPacket,undefined,'the legacy frames key is not saved');
+input('aes67.ptimeUs').value='1000';input('aes67.ptimeUs').listeners.change();
+await element('configForm').listeners.submit({preventDefault(){}});
+assert.deepEqual(playback.aes67.flows.map(flow=>flow.channels),[8,8]);
  const details=element('fields').querySelectorAll('details')[0];
  details.open=false;
- input('aes67.ringPackets').value='7';
+ input('aes67.ptp.domain').value='128';
  await element('configForm').listeners.submit({preventDefault(){}});
  assert.equal(details.open,true,'a failed save opens the advanced section');
- assert.equal(input('aes67.ringPackets').attrs['aria-invalid'],'true');
- input('aes67.ringPackets').value='64';
+ assert.equal(input('aes67.ptp.domain').attrs['aria-invalid'],'true');
+ input('aes67.ptp.domain').value='0';
  await element('configForm').listeners.submit({preventDefault(){}});
- assert.equal(playback.aes67.ringPackets,64);
+ assert.equal(playback.aes67.ptp.domain,0);
  input('outputBackend').value='asio';input('outputBackend').listeners.change();
  assert.equal(input('aes67.flows.0.destIp'),undefined);
  assert.equal(input('sourcePolicy').value,'fixed');

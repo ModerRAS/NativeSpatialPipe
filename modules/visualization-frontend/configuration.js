@@ -44,7 +44,7 @@ function field(container,path,label,type='number',options=null,note='',offset=0)
      next=migrateLayout(next,working.outputLayout,next.outputLayout);
      if(Array.isArray(next.aes67?.flows)&&next.aes67.flows.length){
       const count=layoutFor(next.outputLayout).channels.length;
-      // Same re-plan as the ptime/flowMode path: extension widths and per-flow
+ // Same re-plan as the ptime path: per-flow widths follow the packet time
       // explicit overrides survive a layout change.
       if(next.aes67.flows.reduce((sum,flow)=>sum+(flow?.channels??0),0)!==count)replanAes67ForLayout(next.aes67,count);
      }
@@ -56,6 +56,7 @@ function field(container,path,label,type='number',options=null,note='',offset=0)
  row.append(input);if(note){const small=document.createElement('small');small.textContent=note;row.append(small);}container.append(row);
  return input;
 }
+function collect(){if(!working)throw Error('配置尚未加载');const value=structuredClone(working);for(const input of $('fields').querySelectorAll('[data-path]')){if(input.disabled)continue;const path=input.dataset.path;const kind=input.dataset.kind;if(path==='pcmCapture.enabled'&&!input.checked&&!value.pcmCapture)continue;if(/^aes67\.flows\.\d+\.(port|payloadType|ttl|ssrc)$/.test(path)&&String(input.value).trim()===''){const keys=path.split('.');let target=value;for(const key of keys.slice(0,-1))target=target[key];delete target[keys.at(-1)];continue;}if(path==='aes67.name'&&String(input.value).trim()===''){const aes=getPath(value,'aes67');if(aes&&typeof aes==='object')delete aes.name;continue;}setPath(value,path,kind==='checkbox'?input.checked:kind==='ssrc'?aes67SsrcInput(input.value):(kind==='integer'||kind==='number'?numeric(input.value,kind==='integer')-Number(input.dataset.offset??0):input.value));}return id==='playback'?finish(value):value;}
 function group(title){const fieldset=document.createElement('fieldset');const legend=document.createElement('legend');legend.textContent=title;fieldset.append(legend);const body=document.createElement('div');body.className='config-fields';fieldset.append(body);$('fields').append(fieldset);return body;}
 function advancedGroup(container,title,note){const details=document.createElement('details');details.className='config-advanced';const summary=document.createElement('summary');summary.textContent=title;details.append(summary);if(note){const help=document.createElement('p');help.className='config-advanced-note';help.textContent=note;details.append(help);}const body=document.createElement('div');body.className='config-fields';details.append(body);container.append(details);return body;}
 function render(){
@@ -98,34 +99,20 @@ function render(){
   const advanced=advancedGroup(body.parentElement,'高级设置（协议、时钟与逐流参数）','仅当对接第三方接收端、排障或特殊时钟拓扑时再展开；日常保持默认。');
   const advancedHeading=text=>{const p=document.createElement('p');p.className='config-advanced-heading';p.textContent=text;advanced.append(p);};
   advancedHeading('采样与打包');
-  field(advanced,'sampleRate','采样率','number',[{value:48000,label:'48 kHz（AES67 必选，当前可用）'},{value:44100,label:'44.1 kHz（后端未实现，暂不可选）',disabled:true},{value:88200,label:'88.2 kHz（后端未实现，暂不可选）',disabled:true},{value:96000,label:'96 kHz（后端未实现，暂不可选）',disabled:true},{value:176400,label:'176.4 kHz（后端未实现，暂不可选）',disabled:true},{value:192000,label:'192 kHz（后端未实现，暂不可选）',disabled:true}],'48 kHz 是 AES67 必选采样率；其他采样率需要后端重采样，本版本未实现。');
-  const ptime=field(advanced,'aes67.ptimeUs','包时间（ptime）','integer',[{value:1000,label:'1 ms · 48 帧'},{value:125,label:'125 µs · 6 帧'},{value:250,label:'250 µs · 12 帧'},{value:333,label:'333 µs · 16 帧'},{value:500,label:'500 µs · 24 帧'},{value:2000,label:'2 ms · 96 帧'},{value:4000,label:'4 ms · 192 帧'}],'每包帧数由采样率与包时间推导（48 kHz 下 1 ms = 48 帧）。');
+  field(advanced,'sampleRate','采样率','number',[{value:48000,label:'48 kHz（AES67 必选，唯一速率）'}],'AES67 强制 48 kHz；渲染器不重采样，其他速率会被后端拒绝。');
+  const ptime=field(advanced,'aes67.ptimeUs','包时间（ptime）','integer',[{value:1000,label:'1 ms · 48 帧'},{value:4000,label:'4 ms · 192 帧'}],'1 ms 是 AES67 媒体配置的基线；4 ms 只适合网络抖动大或接收端缓冲充足的场景（每流通道数会减少）。');
   field(advanced,'aes67.payloadType','RTP payloadType','integer',null,'动态负载类型范围 96–127，AES67 默认 96。');
   field(advanced,'aes67.ttl','组播 TTL（1–255）','integer',null,'仅组播目标生效，默认 32；单播忽略。逐流 TTL 为 0 时继承此值。');
   const baseSsrc=field(advanced,'aes67.ssrc','SSRC（0x0 = 自动）','ssrc',null,'0x0 时每次会话随机生成基准 SSRC，流 k = 基准 + k；非 0 时按填写值发送并在 SDP 通告。逐流 SSRC 见下方逐流编辑。');baseSsrc.value=formatAes67Ssrc(working.aes67?.ssrc??0);
-  const flowMode=field(advanced,'aes67.flowMode','流打包模式','text',[{value:'standard',label:'standard（AES67 标准，每流 ≤ 8 声道）'},{value:'extension',label:'extension（按 1440B 预算打包，非 AES67 合规）'}],'standard 是对接第三方接收端的推荐值；extension 是本产品扩展。');
-  field(advanced,'aes67.portPolicy','端口策略','text',[{value:'strict',label:'strict（所有流使用标准 5004）'},{value:'explicit',label:'explicit（允许逐流端口，迁移/实验用）'}],'strict 为默认；explicit 需要接收端支持非标准端口。');
   field(advanced,'aes67.sapAddress','SAP 公告组（可空）','text',null,'留空使用 224.2.127.254:9875；也可填自定义组播组。');
   field(advanced,'aes67.sapIntervalMs','SAP 公告间隔（ms）','integer',null,'1000–300000，默认 30000。');
-  advancedHeading('发送缓冲');
-  field(advanced,'aes67.ringPackets','环形缓冲包数','integer',null,'范围 8–1024，以 1 ms 单元计；溢出会丢最旧音频并计入 ringDroppedFrames。');
-  field(advanced,'aes67.prebufferFrames','发送前预缓冲（源帧）','integer',null,'48–48000 帧且不超过 ringPackets × 48；只影响发送状态机。');
   advancedHeading('PTP 时钟');
-  const ptpMode=field(advanced,'aes67.ptp.mode','PTP 拓扑模式','text',[{value:'slave',label:'slave（跟随外部 GM，默认）'},{value:'auto',label:'auto（先监听，超时回退）'},{value:'gm',label:'gm（本机作为 GM）'},{value:'local',label:'local（无 PTP 本地时钟）'}],'slave 跟随网络 PTP 主时钟；gm 需要可读取网卡 MAC 作为 EUI-64 时钟标识。');
   field(advanced,'aes67.ptp.domain','PTP domain（0–127）','integer');
   // The scheduler derives the GMID from the locked master; a legacy non-empty
   // value blocks saving and previously had no field to clear it (P2-27).
   field(advanced,'aes67.ptpGmid','PTP GMID（必须留空）','text',null,'由模块从锁定的主时钟取得；旧配置若填了值，请清空后再保存。');
   field(advanced,'aes67.ptp.lockTimeoutMs','PTP 锁定超时（ms）','integer');
   field(advanced,'aes67.ptp.timestamping','时间戳模式','text',[{value:'auto',label:'auto（优先硬件，失败回退软件）'},{value:'software',label:'software'},{value:'hardware',label:'hardware（需要网卡与驱动支持）'}],'Windows 网卡驱动通常只提供软件时间戳；hardware 失败会返回 TIMESTAMP_UNAVAILABLE。');
-  const gmWrap=document.createElement('div');gmWrap.className='config-advanced-sub';advanced.append(gmWrap);
-  field(gmWrap,'aes67.ptp.announceTimeoutMs','Announce 超时（ms）','integer',null,'auto 模式的监听窗口与外部 GM 超时，1000–60000，默认 6000。');
-  field(gmWrap,'aes67.ptp.priority1','GM priority1（0–255）','integer',null,'gm 模式广播的 BMCA priority1，默认 128。');
-  field(gmWrap,'aes67.ptp.priority2','GM priority2（0–255）','integer',null,'gm 模式广播的 BMCA priority2，默认 128。');
-  field(gmWrap,'aes67.ptp.gmCapable','auto 可成为 GM','text',[{value:'false',label:'false'},{value:'true',label:'true'}],'仅 auto 模式使用；gm 模式隐含 true。');
-  field(gmWrap,'aes67.ptp.gmUtcOffset','GM UTC 偏移（秒，可空）','integer',null,'留空为 ARB（ptpTimescale=0）；0–127 时广播 ptpTimescale=1。');
-  const updateGmVisibility=()=>{gmWrap.hidden=!['gm','auto'].includes(String(ptpMode.value));};
-  ptpMode.addEventListener('change',updateGmVisibility);updateGmVisibility();
 
   advancedHeading('逐流编辑');
   const flowWrap=document.createElement('div');flowWrap.className='config-channels aes67-flows';
@@ -179,7 +166,7 @@ function render(){
     next.aes67.flows=proposal.map((flow,index)=>{const old=current[index]??{};return {...old,...flow,destIp:flow.destIp||old.destIp||'',port:old.port??flow.port};});
     materializeAes67Destinations(next.aes67);working=prepare(next,id);markDirty();render();
    }}catch(error){message(error.message,true);}};
-  flowMode.addEventListener('change',replan);ptime.addEventListener('change',replan);
+  ptime.addEventListener('change',replan);
  }
  const session=working.outputBackend==='aes67'?group('会话与渲染'):body;
  field(session,'mediaFoundation.enabled','启用 Media Foundation 播放适配','checkbox',null,'仅影响 Playback 的 MF 时间戳对齐；AES67 输出同样可开启。');
@@ -256,7 +243,6 @@ function render(){
 }
 function updateRoutePreview(){if(!routePreview)return;try{const value=collect();const channelLabels=layoutFor(value.outputLayout).channels;const source=value.channelOrder==='custom'?value.routing.sourceChannelIndices:value.channelOrder==='olr'?channelLabels.map((_,i)=>i):orders[value.channelOrder];routePreview.textContent='声道排列：'+source.map(index=>channelLabels[index]??'?').join(' → ')+'\n设备输出：'+source.map((index,slot)=>`${channelLabels[index]??'?'} → 第 ${value.routing.physicalChannels[slot]+1} 路`).join(' ｜ ');}catch{routePreview.textContent='请补全有效配置，查看声道与设备输出的对应关系。';}}
 function aes67SsrcInput(text){const value=parseAes67Ssrc(text);if(!Number.isInteger(value)||value<0||value>4294967295)throw Error('SSRC 必须是 0x 十六进制或十进制 32 位值');return value;}
-function collect(){if(!working)throw Error('配置尚未加载');const value=structuredClone(working);for(const input of $('fields').querySelectorAll('[data-path]')){if(input.disabled)continue;const path=input.dataset.path;const kind=input.dataset.kind;if(path==='pcmCapture.enabled'&&!input.checked&&!value.pcmCapture)continue;if(/^aes67\.flows\.\d+\.(port|payloadType|ttl|ssrc)$/.test(path)&&String(input.value).trim()===''){const keys=path.split('.');let target=value;for(const key of keys.slice(0,-1))target=target[key];delete target[keys.at(-1)];continue;}if(path==='aes67.ptp.gmCapable'){setPath(value,path,input.value==='true');continue;}if(path==='aes67.ptp.gmUtcOffset'&&String(input.value).trim()===''){const ptp=getPath(value,'aes67.ptp');if(ptp&&typeof ptp==='object')delete ptp.gmUtcOffset;continue;}if(path==='aes67.name'&&String(input.value).trim()===''){const aes=getPath(value,'aes67');if(aes&&typeof aes==='object')delete aes.name;continue;}setPath(value,path,kind==='checkbox'?input.checked:kind==='ssrc'?aes67SsrcInput(input.value):(kind==='integer'||kind==='number'?numeric(input.value,kind==='integer')-Number(input.dataset.offset??0):input.value));}return id==='playback'?finish(value):value;}
 async function load(next=id){
  if(loading)return;if(dirty&&!confirm(translate('放弃未保存的修改，重新读取配置？')))return;loading=true;$('save').disabled=true;
  try{const value=await api('config/'+next);id=next;loaded=value;dirty=false;working=null;

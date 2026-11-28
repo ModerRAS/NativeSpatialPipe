@@ -1146,4 +1146,16 @@ AES67 默认使用固定源流。=AES67 defaults to a fixed source stream.
 旧配置若填了值=if a legacy config filled it in
 请清空后再保存=clear it before saving
 端口默认使用会话=the port defaults to the session
+组播流必须使用基准端口=Multicast flows must use the base port
+靠组播组区分=distinguished by their multicast group
+单播流=Unicast flow
+的端口必须是基准端口再加=must use the base port plus
+序号=index
+唯一速率=the only rate
+强制=mandatory
+渲染器不重采样=the renderer does not resample
+其他速率会被后端拒绝=other rates are rejected by the backend
+媒体配置的基线=the media-profile baseline
+只适合网络抖动大或接收端缓冲充足的场景=suitable only with high network jitter or deep receiver buffers
+每流通道数会减少=the per-flow channel count drops
 `.trim().split('\n').map(line=>{const at=line.indexOf('=');return [line.slice(0,at).trim(),line.slice(at+1).trim()];})));
