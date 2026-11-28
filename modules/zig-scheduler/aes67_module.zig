@@ -59,13 +59,8 @@ const Config = extern struct {
     bit_depth: u8 = 0,
     reserved: [7]u8 = .{0} ** 7,
     // Appended 168-byte revision: PTP topology mode.
-    ptp_announce_timeout_ms: u32 = 6000,
-    ptp_mode: u8 = 0,
-    ptp_priority1: u8 = 128,
-    ptp_priority2: u8 = 128,
-    ptp_gm_capable: u8 = 0,
-    ptp_gm_utc_offset: i16 = -1,
-    reserved2: [6]u8 = .{0} ** 6,
+    /// Former PTP topology fields; reserved and must stay zero.
+    reserved3: [16]u8 = .{0} ** 16,
 };
 comptime {
     if (@sizeOf(Config) != 168) @compileError("AES67 ABI Config mirror must stay 168 bytes");
@@ -217,12 +212,6 @@ pub const Session = struct {
             .frames_per_packet = prepared.frames_per_packet,
             .sap_address = prepared.sap_address,
             .bit_depth = @intFromEnum(prepared.bit_depth),
-            .ptp_announce_timeout_ms = ptp.announceTimeoutMs,
-            .ptp_mode = ptp.abiMode(),
-            .ptp_priority1 = ptp.priority1,
-            .ptp_priority2 = ptp.priority2,
-            .ptp_gm_capable = ptp.abiGmCapable(),
-            .ptp_gm_utc_offset = ptp.abiUtcOffset(),
         };
         const path = try u.join(&.{ root, @import("native.zig").default_aes67_module });
         defer u.a.free(path);

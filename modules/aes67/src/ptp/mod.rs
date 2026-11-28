@@ -1,27 +1,20 @@
-//! PTP engine for the sender: the slave follower state machine (E2E delay
-//! request-response, clock fit, holdover support) plus the topology-mode
-//! runtime that owns the role state machine and the grandmaster engine.
+//! PTP follower for the sender. The sender is a slave only: it follows one
+//! external grandmaster, never announces and never runs BMCA. AES67 allows
+//! slave-only operation; ST 2110-30 conformance, which would require BMCA, is
+//! not a goal of this sender.
 //!
-//! Spec citations: AES67-2023 Annex A Table A.1 (domain 0..127, logAnnounce
-//! 1, logSync -3, logMinDelayReq 0, announceReceiptTimeout 3), A.2.3 (E2E
-//! default, BMCA = IEEE 1588-2008 9.3.2), Annex B Table B.1 (224.0.1.129,
-//! UDP 319/320), section 6.2 Table 1 (clock traffic DSCP EF 46). The full
-//! IEEE 1588-2008 text is not in the workspace; message layouts and flag
-//! bits are cross-checked against the local linuxptp msg.h/msg.c mirror and
-//! live board captures. The BMCA
-//! comparison order is IEEE 1588-2008 9.3.2, which is UNVERIFIED-LOCAL.
+//! Spec citations: AES67-2023 Annex A Table A.1 (domain 0..127, logAnnounce 1,
+//! logSync -3, logMinDelayReq 0, announceReceiptTimeout 3), A.2.3 (E2E delay
+//! request-response), Annex B Table B.1 (224.0.1.129, UDP 319/320), section
+//! 6.2 Table 1 (clock traffic DSCP EF 46). Message layouts and flag bits are
+//! cross-checked against the local linuxptp mirror and live board captures.
 pub mod codec;
-pub mod gm;
-mod identity;
-pub mod role;
 
 use crate::{
     net::{TOS_EF, mark_dscp, multicast_interface},
     time::{ClockFit, FitResult, MediaClock, NS_PER_S, TimestampMode, TimestampSource},
 };
 use codec::{Body, ClockId, DecodeError, Message, PortId, UNICAST};
-use gm::Gm;
-pub use role::{PtpMode, Role, Source};
 use std::{
     collections::VecDeque,
     hash::{BuildHasher, RandomState},
@@ -29,8 +22,6 @@ use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
     time::{SystemTime, UNIX_EPOCH},
 };
-
-pub use identity::{eui64_from_mac, interface_clock_identity, interface_mac, is_eui64_from_mac};
 
 const REQUEST_INTERVAL: i128 = 125_000_000;
 const EXCHANGE_MAX_AGE: i128 = 2_000_000_000;
@@ -79,11 +70,74 @@ fn time_traceable(message: &Message) -> bool {
     }
 }
 
+#[allow(dead_code)]
 fn unix_now_ns() -> i128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as i128
+}
+
+
+/// The sender never becomes a master, so the topology mode has one value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PtpMode {
+    #[default]
+    Slave,
+}
+impl PtpMode {
+    pub fn as_abi(self) -> u32 { 0 }
+    pub fn as_str(self) -> &'static str { "slave" }
+}
+
+/// Reported role: listening for a master, or following one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    #[default]
+    Init,
+    Listening,
+    Slave,
+}
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Init => "init",
+            Self::Listening => "listening",
+            Self::Slave => "slave",
+        }
+    }
+    pub fn as_abi(self) -> u32 {
+        match self {
+            Self::Init => 0,
+            Self::Listening => 1,
+            Self::Slave => 2,
+        }
+    }
+}
+
+/// Reported clock source. The sender only ever follows an external GM.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    None,
+    ExternalGm,
+    Holdover,
+}
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ExternalGm => "external-gm",
+            Self::Holdover => "holdover",
+        }
+    }
+    pub fn as_abi(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::ExternalGm => 1,
+            Self::Holdover => 4,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -97,25 +151,10 @@ pub struct Config {
     pub general_port: u16,
     pub local_event_port: u16,
     pub local_general_port: u16,
-    /// Topology mode.
-    pub mode: PtpMode,
-    pub priority1: u8,
-    pub priority2: u8,
-    /// Announce a GM in auto mode when no external GM appears.
-    pub gm_capable: bool,
-    /// AUTO listening window and foreign-master timeout (AES67 Annex A
-    /// Table A.1 announceReceiptTimeout default 3 x 2 s = 6 s).
+    /// Foreign-master timeout floor (AES67 Annex A announceReceiptTimeout
+    /// default 3 x 2 s = 6 s). Deliberately not user-configurable.
     pub announce_timeout_ns: i128,
-    /// IEEE 1588-2008 8.2.3 timePropertiesDS currentUtcOffset in seconds; when
-    /// set the GM announces ptpTimescale=1 and currentUtcOffsetValid=1
-    /// (field text absent locally; dataset semantics follow IEEE 1588-2008 8.2.3).
-    pub gm_utc_offset: Option<i16>,
-    /// Test/embedding explicit clock identity. Production GM mode leaves this
-    /// None and derives the EUI-64 identity from the interface MAC; it never
-    /// invents a random identity.
-    pub gm_identity: Option<ClockId>,
 }
-
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -128,16 +167,11 @@ impl Default for Config {
             general_port: 320,
             local_event_port: 0,
             local_general_port: 0,
-            mode: PtpMode::Slave,
-            priority1: gm::DEFAULT_PRIORITY,
-            priority2: gm::DEFAULT_PRIORITY,
-            gm_capable: false,
             announce_timeout_ns: 6 * NS_PER_S,
-            gm_utc_offset: None,
-            gm_identity: None,
         }
     }
 }
+
 
 #[derive(Debug, Default)]
 struct PacketCounts {
@@ -162,20 +196,6 @@ pub struct Diagnostics {
     announce_interval_ns: i128,
 }
 
-/// IEEE 1588-2008 9.3.4 dataset comparison key. These senders are ordinary
-/// clocks (no boundary clock between them), so stepsRemoved is always zero and
-/// the order is priority1, clockClass, clockAccuracy,
-/// offsetScaledLogVariance, priority2, grandmasterIdentity. A lower value is a
-/// better master.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Dataset {
-    priority1: u8,
-    clock_class: u8,
-    clock_accuracy: u8,
-    variance: u16,
-    priority2: u8,
-    gm: ClockId,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Master {
@@ -186,7 +206,6 @@ struct Master {
     time_traceable: bool,
     /// PTP_TIMESCALE flag of the accepted announce: PTP (TAI) timescale in use.
     ptp_timescale: bool,
-    dataset: Dataset,
 }
 
 struct SyncPair {
@@ -307,9 +326,7 @@ impl FollowerState {
         self.master.map(|master| master.gm)
     }
 
-    /// Only used by the follower unit tests: the reported status takes
-    /// traceability from the accepted Announce via the role machine.
-    #[cfg(test)]
+    /// Traceability comes from the accepted Announce, never from ptpTimescale.
     fn time_traceable(&self) -> bool {
         self.master.is_some_and(|master| master.time_traceable)
     }
@@ -374,28 +391,14 @@ impl FollowerState {
                 ip,
                 time_traceable: time_traceable(&msg),
                 ptp_timescale: msg.flags & codec::PTP_TIMESCALE != 0,
-                dataset: Dataset {
-                    priority1: announce.priority1,
-                    clock_class: announce.clock_class,
-                    clock_accuracy: announce.clock_accuracy,
-                    variance: announce.offset_scaled_log_variance,
-                    priority2: announce.priority2,
-                    gm: announce.grandmaster,
-                },
             };
             if let Some(existing) = self.master {
                 if existing.port != master.port || existing.ip != master.ip {
-                    // BMCA-lite: the first accepted announce no longer pins the
-                    // follower forever. A strictly better foreign dataset takes
-                    // over; anything else is rejected as before.
-                    if master.dataset >= existing.dataset {
-                        return Err("wrong_master");
-                    }
-                    if self.clock.fit().is_some() {
-                        self.diagnostics.last_lost_reason = Some("better_master");
-                    }
-                    self.clear();
-                } else if existing != master {
+                    // The runtime decides which master to follow (three
+                    // announces), so the follower never switches to a
+                    // better-ranked foreigner on its own.
+                    return Err("wrong_master");
+                } else if existing.gm != master.gm {
                     if self.clock.fit().is_some() {
                         self.diagnostics.last_lost_reason = Some("grandmaster_changed");
                     }
@@ -555,12 +558,11 @@ impl FollowerState {
     }
 }
 
-/// Where the media clock comes from: the PTP epoch of a GM (our own or an
-/// external one) or the sender-local reference epoch of mode local.
+
+/// Where the media clock comes from: the PTP epoch of the followed master.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaSource {
     Ptp(ClockId),
-    Local,
 }
 
 /// Reported role/source snapshot. The counters ABI
@@ -632,52 +634,36 @@ impl Sockets {
     }
 }
 
-/// The PTP runtime: sockets, follower state, role state machine and (when
-/// applicable) the GM engine. All timing is read from the injected
-/// [TimestampSource], so tests use a deterministic virtual clock.
+/// The sender PTP runtime: sockets plus the follower. There is no role
+/// machine and no grandmaster engine; the only decision is which master to
+/// follow, and that decision needs three consecutive announces (so two
+/// announcers cannot make the stream flap).
 pub struct PtpRuntime {
     config: Config,
     source: Box<dyn TimestampSource>,
     sockets: Option<Sockets>,
     follower: FollowerState,
-    gm: Option<Gm>,
-    role: role::RoleMachine,
-    identity: Option<ClockId>,
-    mode: PtpMode,
-    /// Anchor (monotonic now, media time) while we are the GM. With
-    /// ptp_gm_utc_offset the media base is SystemTime(UTC)+offset at
-    /// activation; without it GM time is an ARB epoch anchored at activation.
-    gm_base: Option<(i128, i128)>,
-    /// Anchor (monotonic now, media time) while the role is local.
-    local_base: Option<(i128, i128)>,
     media: Option<(MediaSource, ClockFit)>,
-    previous_role: Role,
-    pinned_winner: Option<ClockId>,
+    /// Master that announced, but has not yet been followed.
+    candidate: Option<(ClockId, u32)>,
+    role: Role,
+    source_kind: Source,
+    reason: &'static str,
+    transitions: u64,
     loss_expired: bool,
     lock_expired: bool,
     invalid_packets: u64,
     last_decode_error: Option<DecodeError>,
 }
 
+/// Sentinel pin used before a master is chosen: no real grandmaster has this
+/// identity, so the follower rejects everything until the runtime pins one.
+const NO_MASTER: ClockId = [0; 8];
+const ANNOUNCES_BEFORE_FOLLOW: u32 = 3;
+
 impl PtpRuntime {
     pub fn open(config: Config, source: Box<dyn TimestampSource>) -> Result<Self, OpenError> {
-        // Only modes that can announce a GM need the clock identity; reading
-        // the MAC is a side effect, so pure follower/local modes skip it.
-        let identity = if config.mode == PtpMode::Gm || config.gm_capable {
-            config
-                .gm_identity
-                .or_else(|| interface_clock_identity(config.interface))
-        } else {
-            None
-        };
-        let identity_unavailable = config.mode == PtpMode::Gm && identity.is_none();
-        if identity_unavailable {
-            return Err(OpenError::GmIdentityUnavailable);
-        }
-        let sockets = match config.mode {
-            PtpMode::Local => None,
-            _ => Some(Sockets::open(&config)?),
-        };
+        let sockets = Some(Sockets::open(&config)?);
         let follower_port = sockets
             .as_ref()
             .and_then(|sockets| sockets.general.local_addr().ok())
@@ -689,52 +675,26 @@ impl PtpRuntime {
                 port[9] = 1;
                 port
             });
-        // The only reachable timestamp source on this Windows sender is QPC
-        // software timestamping (hardware_source() always reports unavailable),
-        // so the follower's fit gate mirrors the actual source. When a hardware
-        // path lands, thread the negotiated mode through Config instead.
-        let set = TimestampMode::Software;
-        let mode = config.mode;
-        let gm_capable = match mode {
-            PtpMode::Gm => true,
-            _ => config.gm_capable && identity.is_some(),
-        };
-        let role = role::RoleMachine::new(
-            role::Config {
-                mode,
-                gm_capable,
-                identity,
-                // Our GM does not set the TIME_TRACEABLE flag (its own time is
-                // a Windows software clock, not a disciplined reference), so a
-                // slave following us reports time_traceable=false. Honest gap.
-                gm_time_traceable: false,
-                announce_timeout_ns: config.announce_timeout_ns,
-                lock_timeout_ns: 0,
-            },
-            source.now_ns(),
-        );
-        let mut runtime = Self {
-            follower: FollowerState::new(&config, follower_port, set),
+        let mut follower = FollowerState::new(&config, follower_port, TimestampMode::Software);
+        if config.pinned_gm.is_none() {
+            follower.set_pin(Some(NO_MASTER));
+        }
+        Ok(Self {
             config,
             source,
             sockets,
-            gm: None,
-            role,
-            identity,
-            mode,
-            gm_base: None,
-            local_base: None,
+            follower,
             media: None,
-            previous_role: Role::Init,
-            pinned_winner: None,
+            candidate: None,
+            role: Role::Listening,
+            source_kind: Source::None,
+            reason: "listening_for_external_gm",
+            transitions: 0,
             loss_expired: false,
             lock_expired: false,
             invalid_packets: 0,
             last_decode_error: None,
-        };
-        let now = runtime.source.now_ns();
-        runtime.apply_role(now);
-        Ok(runtime)
+        })
     }
 
     pub fn now_ns(&self) -> i128 {
@@ -742,29 +702,20 @@ impl PtpRuntime {
     }
 
     pub fn mode(&self) -> PtpMode {
-        self.mode
+        PtpMode::Slave
     }
 
     pub fn status(&self) -> PtpStatus {
-        let status = self.role.status();
-        // Report the master the follower is actually locked to, not merely the
-        // last Announce that arrived (the role machine tracks the winning
-        // foreign GM for Passive). Falls back to the role snapshot while the fit
-        // is still being acquired.
-        let gm = match status.role {
-            Role::Slave | Role::Passive => self.follower.master_identity().or(status.gm),
-            _ => status.gm,
-        };
         PtpStatus {
-            mode: self.mode,
-            role: status.role,
-            source: status.source,
-            gm,
+            mode: PtpMode::Slave,
+            role: self.role,
+            source: self.source_kind,
+            gm: self.follower.master_identity(),
             domain: self.config.domain,
-            time_traceable: status.time_traceable,
-            ptp_timescale: self.ptp_timescale(),
-            reason: status.reason,
-            transitions: self.role.transitions(),
+            time_traceable: self.follower.time_traceable(),
+            ptp_timescale: self.follower.ptp_timescale(),
+            reason: self.reason,
+            transitions: self.transitions,
         }
     }
 
@@ -777,26 +728,8 @@ impl PtpRuntime {
         &self.follower.diagnostics
     }
 
-    pub fn gm_diagnostics(&self) -> Option<gm::Diagnostics> {
-        self.gm.as_ref().map(|gm| *gm.diagnostics())
-    }
-
-    /// True when the configuration asked for a GM but the interface MAC could
-    /// not provide an EUI-64 identity (auto downgrades to local; gm refuses at
-    /// open).
-    /// PTP (TAI) timescale currently in use: PTP_TIMESCALE of the accepted
-    /// announce while following, gm_utc_offset configured while we are the GM.
-    /// Reported separately from time_traceable.
     pub fn ptp_timescale(&self) -> bool {
-        match self.role.role() {
-            Role::Slave | Role::Passive => self.follower.ptp_timescale(),
-            Role::Gm => self.config.gm_utc_offset.is_some(),
-            _ => false,
-        }
-    }
-
-    pub fn identity_unavailable(&self) -> bool {
-        self.identity.is_none()
+        self.follower.ptp_timescale()
     }
 
     pub fn invalid_packets(&self) -> u64 {
@@ -807,13 +740,12 @@ impl PtpRuntime {
         self.last_decode_error
     }
 
-    /// Session feedback: the holdover deadline elapsed with no fit. In auto
-    /// this drives the external->self / external->local fallback.
+    /// Session feedback kept for the worker timer plumbing. A loss pauses RTP
+    /// after the holdover; there is no fallback role to switch to.
     pub fn note_loss_expired(&mut self, expired: bool) {
         self.loss_expired = expired;
     }
 
-    /// Session feedback: the startup lock deadline elapsed with no fit.
     pub fn note_lock_expired(&mut self, expired: bool) {
         self.lock_expired = expired;
     }
@@ -834,35 +766,25 @@ impl PtpRuntime {
     }
 
     pub fn tick(&mut self) -> io::Result<()> {
-        let mut announce: Option<role::AnnounceSeen> = None;
         if let Some(sockets) = self.sockets.take() {
             let result = self
-                .receive_batch(&sockets, &mut announce)
-                .and_then(|()| self.pump_gm(&sockets))
+                .receive_batch(&sockets)
                 .and_then(|()| self.pump_follower(&sockets));
             self.sockets = Some(sockets);
             result?;
         } else {
             self.follower.expire(self.source.now_ns());
         }
-        self.step_role(announce);
+        self.refresh();
         Ok(())
     }
 
-    /// Drain both sockets (bounded per socket so a flood cannot postpone RTP)
-    /// and decode what arrived.
-    fn receive_batch(
-        &mut self,
-        sockets: &Sockets,
-        announce: &mut Option<role::AnnounceSeen>,
-    ) -> io::Result<()> {
+    /// Drain both sockets (bounded per socket so a flood cannot postpone RTP),
+    /// count announces for the follow decision and feed the follower.
+    fn receive_batch(&mut self, sockets: &Sockets) -> io::Result<()> {
         let mut buf = [0u8; 1536];
         for event in [true, false] {
-            let socket = if event {
-                &sockets.event
-            } else {
-                &sockets.general
-            };
+            let socket = if event { &sockets.event } else { &sockets.general };
             for _ in 0..16 {
                 match self.source.recv(socket, &mut buf) {
                     Ok((size, SocketAddr::V4(peer), now)) => {
@@ -876,7 +798,15 @@ impl PtpRuntime {
                         }
                         match codec::decode(&buf[..size]) {
                             Ok(message) => {
-                                self.on_message(sockets, message, ip, now, event, announce)?
+                                if let Body::Announce(ref body) = message.body {
+                                    if message.domain == self.config.domain
+                                        && body.validate().is_ok()
+                                        && body.clock_class != 255
+                                    {
+                                        self.consider_master(body.grandmaster);
+                                    }
+                                }
+                                self.follower.receive(message, ip, now, event);
                             }
                             Err(error) => {
                                 self.invalid_packets += 1;
@@ -887,8 +817,6 @@ impl PtpRuntime {
                     Ok(_) => (),
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    // Winsock reports an ICMP port unreachable on a subsequent
-                    // UDP receive; the qualified timers own loss.
                     Err(error) if cfg!(windows) && error.raw_os_error() == Some(10054) => {
                         self.follower.diagnostics.delay_req_icmp_unreachable += 1;
                         continue;
@@ -900,26 +828,37 @@ impl PtpRuntime {
         Ok(())
     }
 
-    /// Pump the GM engine when it is our turn to announce.
-    fn pump_gm(&mut self, sockets: &Sockets) -> io::Result<()> {
-        if !matches!(self.role.role(), Role::Gm | Role::Passive) {
-            return Ok(());
+    /// Follow a master only after three consecutive announces. A different
+    /// grandmaster starts a fresh count, so a switch never happens on one
+    /// packet.
+    fn consider_master(&mut self, gm: ClockId) {
+        if self.config.pinned_gm.is_some() {
+            return;
         }
-        let now = self.source.now_ns();
-        let gm_now = self.gm_now(now).unwrap_or(0);
-        let mut outgoing = Vec::new();
-        if let Some(gm) = self.gm.as_mut() {
-            outgoing = gm.tick(now, gm_now);
+        if self.follower.master_identity() == Some(gm) {
+            self.candidate = None;
+            return;
         }
-        self.send_packets(sockets, outgoing)
+        match self.candidate {
+            Some((candidate, count)) if candidate == gm => {
+                let count = count + 1;
+                if count >= ANNOUNCES_BEFORE_FOLLOW {
+                    // set_pin clears the previous master, so a grandmaster
+                    // change takes effect here and not before.
+                    self.follower.set_pin(Some(gm));
+                    self.candidate = None;
+                } else {
+                    self.candidate = Some((gm, count));
+                }
+            }
+            _ => self.candidate = Some((gm, 1)),
+        }
     }
 
-    /// Follower housekeeping: finish timed exchanges, expire timers, and send
-    /// Delay_Req when we are following a master (never while we are the GM).
+    /// Finish timed exchanges, expire timers and send Delay_Req.
     fn pump_follower(&mut self, sockets: &Sockets) -> io::Result<()> {
         let now = self.source.now_ns();
-        let role = self.role.role();
-        let following = matches!(role, Role::Slave | Role::Passive);
+        let following = self.follower.master_identity().is_some();
         if following
             && self
                 .follower
@@ -964,187 +903,32 @@ impl PtpRuntime {
         }
     }
 
-    fn on_message(
-        &mut self,
-        sockets: &Sockets,
-        message: Message,
-        ip: Ipv4Addr,
-        now: i128,
-        event: bool,
-        announce: &mut Option<role::AnnounceSeen>,
-    ) -> io::Result<()> {
-        if let Body::Announce(ref body) = message.body {
-            if message.domain == self.config.domain
-                && body.validate().is_ok()
-                && body.clock_class != 255
-                && Some(body.grandmaster) != self.identity
-            {
-                *announce = Some(role::AnnounceSeen {
-                    gm: body.grandmaster,
-                    dataset: gm::Dataset::from_announce(body),
-                    time_traceable: time_traceable(&message),
-                });
-            }
-        }
-        match self.role.role() {
-            Role::Gm | Role::Passive => {
-                let gm_now = self.gm_now(now).unwrap_or(0);
-                let mut outgoing = Vec::new();
-                if let Some(mut gm) = self.gm.take() {
-                    outgoing = gm.receive(&message, ip, now, gm_now);
-                    self.gm = Some(gm);
-                }
-                self.send_packets(sockets, outgoing)?;
-                if self.role.role() == Role::Passive {
-                    self.follower.receive(message, ip, now, event);
-                }
-                Ok(())
-            }
-            _ => {
-                self.follower.receive(message, ip, now, event);
-                Ok(())
-            }
-        }
-    }
-
-    fn send_packets(&mut self, sockets: &Sockets, packets: Vec<gm::Packet>) -> io::Result<()> {
-        let mut bytes = [0u8; 64];
-        for packet in packets {
-            let wire = codec::encode(packet.message, &mut bytes);
-            let socket = match packet.socket {
-                gm::Socket::Event => &sockets.event,
-                gm::Socket::General => &sockets.general,
-            };
-            match self.source.send(socket, wire, packet.destination) {
-                Ok(_) => (),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
-    }
-
-    fn step_role(&mut self, announce: Option<role::AnnounceSeen>) {
-        let now = self.source.now_ns();
-        let events = self
-            .gm
-            .as_mut()
-            .map(|gm| gm.take_events())
-            .unwrap_or_default();
-        let foreign_gm = self.gm.as_ref().and_then(|gm| gm.foreign_identity());
-        let inputs = role::Inputs {
-            now,
-            announce,
-            follower_master: self.follower.master_identity(),
-            follower_locked: self.follower.locked().is_some(),
-            gm_stepped_aside: events
-                .stepped_aside
-                .map(|reason| (reason, foreign_gm.unwrap_or([0; 8]))),
-            gm_reclaimed: events.reclaimed,
-            loss_holdover_expired: std::mem::take(&mut self.loss_expired),
-            lock_timed_out: std::mem::take(&mut self.lock_expired),
-        };
-        self.role.step(inputs);
-        self.apply_role(now);
-    }
-
-    fn apply_role(&mut self, now: i128) {
-        let role = self.role.role();
-        if role != self.previous_role {
-            match role {
-                Role::Gm => self.start_gm(now),
-                Role::Slave => {
-                    self.pinned_winner = if matches!(self.previous_role, Role::Gm | Role::Passive) {
-                        self.role.status().gm
-                    } else {
-                        None
-                    };
-                }
-                _ => self.pinned_winner = None,
-            }
-            if !matches!(role, Role::Gm | Role::Passive) {
-                // Stop announcing immediately when leaving the GM role.
-                self.gm = None;
-                self.gm_base = None;
-            }
-            self.previous_role = role;
-        }
-        if role == Role::Gm {
-            if self.gm_base.is_none() {
-                let media = match self.config.gm_utc_offset {
-                    Some(offset) if self.gm.is_some() => {
-                        unix_now_ns() + i128::from(offset) * NS_PER_S
-                    }
-                    _ => self.continuity_media(now),
-                };
-                self.gm_base = Some((now, media));
-            }
+    fn refresh(&mut self) {
+        let locked = self.follower.locked();
+        let master = self.follower.master_identity();
+        let role = if locked.is_some() { Role::Slave } else { Role::Listening };
+        let lost = self.follower.diagnostics.last_lost_reason;
+        let source_kind = if locked.is_some() {
+            Source::ExternalGm
+        } else if master.is_none() && lost.is_some() {
+            Source::Holdover
         } else {
-            self.gm_base = None;
-        }
-        if role == Role::Local {
-            if self.local_base.is_none() {
-                let media = self.continuity_media(now);
-                self.local_base = Some((now, media));
-            }
+            Source::None
+        };
+        let reason = if locked.is_some() {
+            "following_external_gm"
+        } else if self.candidate.is_some() {
+            "master_candidate"
         } else {
-            self.local_base = None;
+            lost.unwrap_or("listening_for_external_gm")
+        };
+        if role != self.role || source_kind != self.source_kind || reason != self.reason {
+            self.transitions += 1;
+            self.role = role;
+            self.source_kind = source_kind;
+            self.reason = reason;
         }
-        let pin = match role {
-            Role::Passive => self.role.status().gm,
-            Role::Slave => self.pinned_winner.or(self.config.pinned_gm),
-            _ => self.config.pinned_gm,
-        };
-        self.follower.set_pin(pin);
-        self.media = match role {
-            Role::Slave | Role::Passive => self
-                .follower
-                .locked()
-                .map(|(gm, fit)| (MediaSource::Ptp(gm), fit)),
-            Role::Gm => match (self.identity, self.gm_now(now)) {
-                (Some(identity), Some(gm_now)) => {
-                    Some((MediaSource::Ptp(identity), ClockFit::anchored(now, gm_now)))
-                }
-                _ => None,
-            },
-            Role::Local => self.local_base.map(|(mono, media)| {
-                (
-                    MediaSource::Local,
-                    ClockFit::anchored(now, media + (now - mono)),
-                )
-            }),
-            _ => None,
-        };
-    }
-
-    fn start_gm(&mut self, now: i128) {
-        if self.gm.is_some() {
-            return;
-        }
-        let Some(identity) = self.identity else {
-            return;
-        };
-        let mut config = gm::default_config(identity, self.config.domain);
-        config.priority1 = self.config.priority1;
-        config.priority2 = self.config.priority2;
-        config.utc_offset = self.config.gm_utc_offset;
-        config.announce_timeout_ns = self.config.announce_timeout_ns;
-        config.multicast = self.config.multicast;
-        config.unicast = self.config.unicast_master;
-        config.event_port = self.config.event_port;
-        config.general_port = self.config.general_port;
-        self.gm = Some(Gm::new(config, now));
-    }
-
-    fn gm_now(&self, now: i128) -> Option<i128> {
-        let (mono, media) = self.gm_base?;
-        Some(media + (now - mono))
-    }
-
-    /// Media time just before a role change, so a planned switch keeps the RTP
-    /// timestamp grid continuous instead of jumping.
-    fn continuity_media(&self, now: i128) -> i128 {
-        self.media.map(|(_, fit)| fit.ptp_ns(now)).unwrap_or(0)
+        self.media = locked.map(|(gm, fit)| (MediaSource::Ptp(gm), fit));
     }
 }
 
@@ -1175,25 +959,15 @@ mod tests {
         Body::Announce(codec::Announce {
             origin_ns: 0,
             current_utc_offset: 0,
-            priority1: gm::DEFAULT_PRIORITY,
-            clock_class: gm::DEFAULT_CLOCK_CLASS,
-            clock_accuracy: gm::DEFAULT_CLOCK_ACCURACY,
-            offset_scaled_log_variance: gm::DEFAULT_OFFSET_SCALED_LOG_VARIANCE,
-            priority2: gm::DEFAULT_PRIORITY,
+            priority1: 128,
+            clock_class: 248,
+            clock_accuracy: 0xFE,
+            offset_scaled_log_variance: 0xFFFF,
+            priority2: 128,
             grandmaster,
             steps_removed: 0,
-            time_source: gm::TIME_SOURCE_INTERNAL_OSCILLATOR,
+            time_source: 0xA0,
         })
-    }
-
-    fn announce_dataset(priority1: u8, gm: ClockId) -> Body {
-        match announce(gm) {
-            Body::Announce(mut body) => {
-                body.priority1 = priority1;
-                Body::Announce(body)
-            }
-            _ => unreachable!(),
-        }
     }
 
     fn message(source: PortId, body: Body, seq: u16, flags: u16, log_interval: i8) -> Message {
@@ -1242,38 +1016,6 @@ mod tests {
         assert!(state.master.is_some(), "39 s is inside the 40 s budget");
         state.expire(41 * NS_PER_S);
         assert!(state.master.is_none(), "the master must never live for days");
-    }
-
-    #[test]
-    fn a_better_foreign_announce_replaces_the_first_master() {
-        let ip = Ipv4Addr::LOCALHOST;
-        let config = Config {
-            domain: 42,
-            interface: ip,
-            unicast_master: Some(ip),
-            ..Config::default()
-        };
-        let mut state = FollowerState::new(&config, PORT, TimestampMode::Software);
-        let better_source = [9; 10];
-        let other_ip = Ipv4Addr::new(127, 0, 0, 2);
-        state.receive(message(MASTER, announce_dataset(128, GM), 0, 0, 1), ip, 0, false);
-        assert_eq!(state.master.unwrap().gm, GM);
-        // A worse foreign dataset is still rejected.
-        state.receive(
-            message(better_source, announce_dataset(200, [8; 8]), 0, 0, 1),
-            other_ip,
-            0,
-            false,
-        );
-        assert_eq!(state.master.unwrap().gm, GM);
-        // A strictly better one takes over, even from a different source.
-        state.receive(
-            message(better_source, announce_dataset(10, [9; 8]), 0, 0, 1),
-            other_ip,
-            0,
-            false,
-        );
-        assert_eq!(state.master.unwrap().gm, [9; 8]);
     }
 
     #[test]
@@ -1530,187 +1272,56 @@ mod tests {
         )
     }
 
-    fn gm_runtime() -> (PtpRuntime, UdpSocket, UdpSocket) {
-        let view_event = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let view_general = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        view_event
-            .set_read_timeout(Some(std::time::Duration::from_millis(100)))
-            .unwrap();
-        view_general
-            .set_read_timeout(Some(std::time::Duration::from_millis(100)))
-            .unwrap();
+    fn runtime_with_ephemeral_ports() -> PtpRuntime {
         let config = Config {
-            mode: PtpMode::Gm,
-            domain: 19,
+            domain: 42,
             interface: Ipv4Addr::LOCALHOST,
             unicast_master: Some(Ipv4Addr::LOCALHOST),
-            gm_identity: Some([0xae, 0x6f, 0x0d, 0xff, 0xfe, 0x8e, 0x86, 0xfc]),
-            // gm mode listens for this long before announcing; the test cannot
-            // wait the 6 s production default.
-            announce_timeout_ns: 2 * NS_PER_MS,
-            event_port: view_event.local_addr().unwrap().port(),
-            general_port: view_general.local_addr().unwrap().port(),
-            local_event_port: 0,
-            local_general_port: 0,
+            event_port: 0,
+            general_port: 0,
             ..Config::default()
         };
         let (_, source) = crate::time::timestamp_source(TimestampMode::Software).unwrap();
-        let runtime = PtpRuntime::open(config, source).unwrap();
-        (runtime, view_event, view_general)
+        PtpRuntime::open(config, source).unwrap()
     }
 
-    fn recv_message(socket: &UdpSocket) -> Option<Message> {
-        let mut buf = [0u8; 1536];
-        let (size, _) = socket.recv_from(&mut buf).ok()?;
-        codec::decode(&buf[..size]).ok()
-    }
-
-    #[test]
-    fn gm_engine_drives_real_udp_announce_sync_follow_up_and_delay_resp() {
-        let (mut runtime, view_event, view_general) = gm_runtime();
-        assert_eq!(runtime.status().role, Role::Listening);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        runtime.tick().unwrap();
-        assert_eq!(runtime.status().role, Role::Gm);
-        let mut announce = None;
-        let mut sync = None;
-        let mut follow_up = None;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while std::time::Instant::now() < deadline
-            && (announce.is_none() || sync.is_none() || follow_up.is_none())
-        {
-            runtime.tick().unwrap();
-            if announce.is_none() {
-                announce =
-                    recv_message(&view_general).filter(|m| matches!(m.body, Body::Announce(_)));
-            }
-            if sync.is_none() {
-                sync = recv_message(&view_event).filter(|m| matches!(m.body, Body::Sync));
-            }
-            if follow_up.is_none() {
-                follow_up =
-                    recv_message(&view_general).filter(|m| matches!(m.body, Body::FollowUp(_)));
-            }
-        }
-        let announce = announce.expect("Announce over real UDP");
-        let sync = sync.expect("Sync over real UDP");
-        let follow_up = follow_up.expect("Follow_Up over real UDP");
-        assert_eq!(announce.domain, 19);
-        assert_eq!(sync.domain, 19);
-        assert_eq!(
-            announce.source,
-            gm::port_identity([0xae, 0x6f, 0x0d, 0xff, 0xfe, 0x8e, 0x86, 0xfc])
-        );
-        assert_eq!(sync.flags & codec::TWO_STEP, codec::TWO_STEP);
-        assert_eq!(sync.seq, follow_up.seq, "Follow_Up echoes the Sync seqId");
-        let Body::Announce(body) = announce.body else {
-            unreachable!()
-        };
-        assert_eq!(body.steps_removed, 0);
-        assert_eq!(
-            body.grandmaster,
-            [0xae, 0x6f, 0x0d, 0xff, 0xfe, 0x8e, 0x86, 0xfc]
-        );
-        assert_eq!(body.clock_class, gm::DEFAULT_CLOCK_CLASS);
-
-        // Delay_Req from a separate requester: the GM answers on its general
-        // socket to the requester's IP and its own general port.
-        let requester = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let requester_id: PortId = [0x33; 10];
-        let request = Message {
-            domain: 19,
-            source: requester_id,
-            seq: 0x1234,
-            flags: 0,
-            log_interval: 0,
-            correction_scaled_ns: 0,
-            body: Body::DelayReq(0),
-        };
+    fn send_announce(runtime: &PtpRuntime, gm: ClockId, seq: u16) {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = runtime.local_general_port().unwrap();
+        let msg = message(MASTER, announce(gm), seq, 0, 1);
         let mut bytes = [0u8; 64];
-        let wire = codec::encode(request, &mut bytes);
-        let event_port = runtime.local_event_port().unwrap();
-        requester
-            .send_to(wire, (Ipv4Addr::LOCALHOST, event_port))
-            .unwrap();
-        let mut response = None;
-        for _ in 0..20 {
-            runtime.tick().unwrap();
-            if response.is_none() {
-                response = recv_message(&view_general)
-                    .filter(|m| matches!(m.body, Body::DelayResp { .. }));
-            }
-            if response.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        let wire = codec::encode(msg, &mut bytes);
+        socket.send_to(wire, (Ipv4Addr::LOCALHOST, port)).unwrap();
+    }
+
+    #[test]
+    fn three_consecutive_announces_are_required_before_following() {
+        let mut runtime = runtime_with_ephemeral_ports();
+        send_announce(&runtime, GM, 0);
+        let _ = runtime.tick();
+        send_announce(&runtime, GM, 1);
+        let _ = runtime.tick();
+        assert_eq!(runtime.status().gm, None, "two announces are not enough");
+        send_announce(&runtime, GM, 2);
+        let _ = runtime.tick();
+        assert_eq!(runtime.status().gm, Some(GM));
+    }
+
+    #[test]
+    fn a_grandmaster_change_needs_three_announces_again() {
+        let mut runtime = runtime_with_ephemeral_ports();
+        for seq in 0..3 {
+            send_announce(&runtime, GM, seq);
+            let _ = runtime.tick();
         }
-        let response = response.expect("Delay_Resp over real UDP");
-        assert_eq!(response.seq, 0x1234);
-        let Body::DelayResp { requester, .. } = response.body else {
-            unreachable!()
-        };
-        assert_eq!(requester, requester_id);
-        assert!(runtime.gm_diagnostics().unwrap().delay_responses_sent == 1);
-    }
-
-    #[test]
-    fn auto_listens_then_becomes_gm_after_the_announce_timeout() {
-        let (event_port, general_port) = probe_ports();
-        let config = Config {
-            mode: PtpMode::Auto,
-            gm_capable: true,
-            domain: 19,
-            interface: Ipv4Addr::LOCALHOST,
-            unicast_master: Some(Ipv4Addr::LOCALHOST),
-            gm_identity: Some([0x11; 8]),
-            event_port,
-            general_port,
-            announce_timeout_ns: 40 * NS_PER_MS,
-            ..Config::default()
-        };
-        let (_, source) = crate::time::timestamp_source(TimestampMode::Software).unwrap();
-        let mut runtime = PtpRuntime::open(config, source).unwrap();
-        assert_eq!(runtime.status().role, Role::Listening);
-        assert!(runtime.media_clock().is_none());
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        runtime.tick().unwrap();
-        assert_eq!(runtime.status().role, Role::Gm);
-        assert_eq!(runtime.status().source, Source::SelfGm);
-        let (source, fit) = runtime.media_clock().expect("GM has a media clock");
-        assert_eq!(source, MediaSource::Ptp([0x11; 8]));
-        assert_eq!(fit.rate_ppm, 0.0);
-        assert!(runtime.status().transitions >= 1);
-    }
-
-    #[test]
-    fn gm_mode_refuses_to_start_without_a_readable_clock_identity() {
-        let config = Config {
-            mode: PtpMode::Gm,
-            interface: Ipv4Addr::new(203, 0, 113, 7),
-            gm_identity: None,
-            ..Config::default()
-        };
-        let (_, source) = crate::time::timestamp_source(TimestampMode::Software).unwrap();
-        assert!(matches!(
-            PtpRuntime::open(config, source),
-            Err(OpenError::GmIdentityUnavailable)
-        ));
-    }
-
-    #[test]
-    fn local_mode_opens_no_ptp_sockets_and_uses_a_local_media_clock() {
-        let config = Config {
-            mode: PtpMode::Local,
-            domain: 19,
-            ..Config::default()
-        };
-        let (_, source) = crate::time::timestamp_source(TimestampMode::Software).unwrap();
-        let mut runtime = PtpRuntime::open(config, source).unwrap();
-        assert_eq!(runtime.status().role, Role::Local);
-        assert_eq!(runtime.local_event_port(), None);
-        runtime.tick().unwrap();
-        let (source, fit) = runtime.media_clock().expect("local media clock");
-        assert_eq!(source, MediaSource::Local);
-        assert_eq!(fit.rate_ppm, 0.0);
+        assert_eq!(runtime.status().gm, Some(GM));
+        let other = [8; 8];
+        send_announce(&runtime, other, 10);
+        send_announce(&runtime, other, 11);
+        let _ = runtime.tick();
+        assert_eq!(runtime.status().gm, Some(GM), "the current master stays until the new one proves itself");
+        send_announce(&runtime, other, 12);
+        let _ = runtime.tick();
+        assert_eq!(runtime.status().gm, Some(other));
     }
 }

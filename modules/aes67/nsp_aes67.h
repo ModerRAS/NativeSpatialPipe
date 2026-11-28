@@ -83,22 +83,11 @@ typedef struct NspAes67Config {
     uint8_t sap_address[4];
     /* 0 = L24, 1 = L16. */
     uint8_t bit_depth;
-    /* 0 = strict 5004, 1 = explicit per-flow ports. */
-    uint8_t port_policy;
-    uint8_t reserved[6];
-    /* --- revision 3: PTP topology (docs/aes67-output.md) --- */
-    /* 1000..60000 ms; 0 selects 6000. */
-    uint32_t ptp_announce_timeout_ms;
-    /* 0 slave (default), 1 auto, 2 gm, 3 local. */
-    uint8_t ptp_mode;
-    /* 0..255; 0 selects 128 (AES67 Annex A Table A.1 default). */
-    uint8_t ptp_priority1, ptp_priority2;
-    /* 0/1; gm mode implies capable. */
-    uint8_t ptp_gm_capable;
-    /* -1 selects "not configured" (ARB/ptpTimescale=0); 0..127 is the
-     * IEEE 1588-2008 8.2.3 currentUtcOffset in seconds. */
-    int16_t ptp_gm_utc_offset;
-    uint8_t reserved_v3[6];
+    uint8_t reserved[7];
+    /* --- revision 3: reserved (former PTP topology fields) ---
+     * The sender follows an external grandmaster only; these bytes must be
+     * zero. A non-zero byte rejects the configuration. */
+    uint8_t reserved_v3[16];
 } NspAes67Config;
 typedef struct NspAes67Event { uint32_t kind; int32_t code, detail; } NspAes67Event;
 /* EXTENSION PTP mode/role/source snapshot; the

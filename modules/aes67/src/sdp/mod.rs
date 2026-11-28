@@ -5,16 +5,14 @@ use std::{
     net::{Ipv4Addr, UdpSocket},
 };
 
-/// Clock reference signalled for a stream.
+/// Clock reference signalled for a stream: the followed grandmaster.
 ///
-/// Ptp: a=clock-domain:PTPv2 <domain> + a=ts-refclk:ptp=IEEE1588-2008:<GMID>:<domain>
-/// + a=mediaclk:direct=0. Local: a=ts-refclk:local + a=mediaclk:direct=0 (mode C
-/// or an auto/gm fallback before PTP; RFC 7273 4.6/4.8, a local reference is
-/// rate-only, no time-sync assurance). ts-refclk:localmac is never emitted.
+/// a=clock-domain:PTPv2 <domain> + a=ts-refclk:ptp=IEEE1588-2008:<GMID>:<domain>
+/// + a=mediaclk:direct=0 (RFC 7273). Without a master no clock reference is
+/// emitted; there is no local-reference fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reference {
     Ptp { gm: ClockId, domain: u8 },
-    Local,
 }
 
 /// 16-bit CRC used as the SAP message identifier hash. The arithmetic matches
@@ -179,12 +177,6 @@ fn media_block(
                 let _ = write!(s, "{octet:02X}");
             }
             let _ = write!(s, ":{domain}\r\na=mediaclk:direct=0\r\n");
-        }
-        // RFC 7273 sec 4.6/4.8 (line 429-436) and sec 6 (line 1076-1078): a
-        // local reference clock means rate synchronisation only. This is the
-        // deliberate mode-C EXTENSION deviation from AES67 sec 4/5.
-        Some(Reference::Local) => {
-            s.push_str("a=ts-refclk:local\r\na=mediaclk:direct=0\r\n");
         }
         None => {}
     }
@@ -483,21 +475,7 @@ mod tests {
         assert!(ptp.contains(
             "a=clock-domain:PTPv2 19\r\na=ts-refclk:ptp=IEEE1588-2008:AE-6F-0D-FF-FE-8E-86-FC:19\r\na=mediaclk:direct=0\r\n"
         ));
-        // Local mode: ts-refclk:local only; never ptp and never localmac.
-        let local = describe(
-            "test",
-            &output,
-            0,
-            &labels,
-            Some(Reference::Local),
-            1,
-            1,
-            timing,
-        );
-        assert!(local.contains("a=ts-refclk:local\r\na=mediaclk:direct=0\r\n"));
-        assert!(!local.contains("ts-refclk:ptp"));
-        assert!(!local.contains("localmac"));
-        assert!(!local.contains("a=clock-domain:"));
+
         // Unlocked cold start emits no clock reference at all.
         let none = describe("test", &output, 0, &labels, None, 1, 1, timing);
         assert!(!none.contains("a=ts-refclk:"));

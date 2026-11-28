@@ -604,16 +604,7 @@
             "domain": { "type": "integer", "minimum": 0, "maximum": 127, "default": 0 },
             "lockTimeoutMs": { "type": "integer", "minimum": 100, "maximum": 120000, "default": 5000 },
             "timestamping": { "enum": ["auto", "software", "hardware"], "default": "auto" },
-            "mode": {
-              "enum": ["slave", "auto", "gm", "local"],
-              "default": "slave",
-              "description": "PTP topology mode: slave follows an external GM (pre-existing default), auto listens then falls back to gm (when gmCapable) or local, gm announces this sender as the grandmaster, local uses a local media clock and advertises a=ts-refclk:local."
-            },
-            "priority1": { "type": "integer", "minimum": 0, "maximum": 255, "default": 128, "description": "BMCA priority1 announced in gm mode (AES67 Annex A Table A.1 default 128)." },
-            "priority2": { "type": "integer", "minimum": 0, "maximum": 255, "default": 128, "description": "BMCA priority2 announced in gm mode (AES67 Annex A Table A.1 default 128)." },
-            "announceTimeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000, "default": 6000, "description": "AUTO listening window and floor for the follower's foreign-master timeout: max(this, 5 x the accepted announce interval clamped to 125 ms-8 s)." },
-            "gmCapable": { "type": "boolean", "default": false, "description": "In auto mode, announce as grandmaster when no external GM appears. gm mode implies true." },
-            "gmUtcOffset": { "type": ["integer", "null"], "minimum": 0, "maximum": 127, "default": null, "description": "IEEE 1588-2008 8.2.3 currentUtcOffset in seconds. null means not configured: the GM announces an ARB timescale (ptpTimescale=0)." }
+            "description": "The sender follows an external grandmaster only; there is no topology mode, BMCA or local fallback."
           }
         },
         "ptpGmid": {

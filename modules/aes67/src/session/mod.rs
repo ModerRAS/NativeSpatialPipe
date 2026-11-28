@@ -1,5 +1,5 @@
 use crate::{
-    ptp::{self, MediaSource, OpenError, PtpMode, PtpRuntime, Role},
+    ptp::{self, MediaSource, OpenError, PtpRuntime},
     rtp::{self, Encoding, Flow, Grid, Output, ring::Ring},
     sdp::{self, Reference, Sap},
     time::{
@@ -540,14 +540,12 @@ impl Network {
                 log_transition = true;
             }
             if let Some((media, fit)) = clock {
-                let reference = match (status.role, media) {
-                    (Role::Slave | Role::Passive | Role::Gm, MediaSource::Ptp(gm)) => {
-                        Reference::Ptp {
-                            gm,
-                            domain: run.config.ptp.domain,
-                        }
-                    }
-                    _ => Reference::Local,
+                // Online master only: the media clock always comes from the
+                // followed grandmaster, never from a local reference epoch.
+                let MediaSource::Ptp(gm) = media;
+                let reference = Reference::Ptp {
+                    gm,
+                    domain: run.config.ptp.domain,
                 };
                 if stream.source != Some(media) || stream.reference != Some(reference) {
                     let preserve_grid = stream.source == Some(media)
@@ -642,7 +640,7 @@ impl Network {
                     .unwrap_or_else(|| "-".into());
                 let _ = writeln!(
                     io::stderr(),
-                    "nsp_aes67 ptp unix_ns={unix_ns} state={state} mode={} role={} source={} gm={} domain={} time_traceable={} ptp_timescale={} reason={} timestamping={mode:?} offset_ns={} rate_ppm={} fit_rms_ns={} rms_limit_ns={} rate_limit_ppm={RATE_LIMIT_PPM} holdover_ms={holdover_ms} sap_interval_ms={} transitions={} {:?} {:?}",
+                    "nsp_aes67 ptp unix_ns={unix_ns} state={state} mode={} role={} source={} gm={} domain={} time_traceable={} ptp_timescale={} reason={} timestamping={mode:?} offset_ns={} rate_ppm={} fit_rms_ns={} rms_limit_ns={} rate_limit_ppm={RATE_LIMIT_PPM} holdover_ms={holdover_ms} sap_interval_ms={} transitions={} {:?}",
                     status.mode.as_str(),
                     status.role.as_str(),
                     status.source.as_str(),
@@ -658,14 +656,8 @@ impl Network {
                     run.config.sap_interval.as_millis(),
                     status.transitions,
                     self.ptp.follower_diagnostics(),
-                    self.ptp.gm_diagnostics(),
                 );
-                if self.ptp.identity_unavailable() {
-                    let _ = writeln!(
-                        io::stderr(),
-                        "nsp_aes67 ptp warning=gm_identity_unavailable interface_mac_unreadable"
-                    );
-                }
+
                 next_log = now + 1_000 * NS_PER_MS;
             }
             if let Some(fit) = pacing_fit {
@@ -704,7 +696,7 @@ impl Network {
                 // no winner fit). Explicit slave mode preserves the lock-timeout
                 // exit; auto/gm modes leave the decision to the role machine and
                 // keep running degraded instead of silently claiming a GM.
-                if Instant::now() >= deadline && run.config.ptp.mode == PtpMode::Slave {
+                if Instant::now() >= deadline {
                     break Err(Failure::new(LOCK_TIMEOUT));
                 }
                 if Instant::now() >= deadline {
