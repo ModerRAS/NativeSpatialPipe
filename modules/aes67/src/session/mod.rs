@@ -187,7 +187,15 @@ impl Session {
         };
         let run = Arc::new(Run {
             audio: Mutex::new(Audio {
-                ring: Ring::new(config.capacity, config.channels),
+                // Latency bound: one packet of prebuffer plus two packets of
+                // slack. Above that the ring drops the backlog and re-anchors,
+                // so a fast producer cannot park the stream tens of ms late.
+                ring: Ring::with_limits(
+                    config.capacity,
+                    config.channels,
+                    config.prebuffer + 2 * config.timing.samples_per_packet() as usize,
+                    u64::from(config.timing.sample_rate()) / 50,
+                ),
                 accept: true,
                 discard: false,
             }),
@@ -233,10 +241,20 @@ impl Session {
             Err(_) => return IO,
         };
         *lock(&self.audio_handle) = Some(Arc::clone(&run));
-        match start_rx.recv() {
+        // Never block a caller forever: the worker reports success or failure
+        // within lock_timeout plus one second of scheduling slack.
+        let wait = run.config.lock_timeout.min(Duration::from_secs(120)) + Duration::from_secs(1);
+        match start_rx.recv_timeout(wait) {
             Ok(Ok(())) => {
                 *worker = Some(Worker { join, run });
                 0
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                run.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = join.join();
+                *lock(&self.audio_handle) = None;
+                *lock(&self.last) = *lock(&run.counters);
+                LOCK_TIMEOUT
             }
             response => {
                 let _ = join.join();
@@ -357,7 +375,9 @@ impl Session {
 /// 8 ms at 1 ms ptime but 32 ms at 4 ms, a burst large enough to overflow the
 /// ASIO host buffer. Bounding the burst in real time keeps it constant.
 pub(crate) fn catch_up_slots(slot_period_ns: i128, budget_ns: i128) -> u32 {
-    (budget_ns / slot_period_ns.max(1)).clamp(1, 64) as u32
+    // At most two packets: a bigger burst pushes latency into the receiver's
+    // jitter buffer, which is the opposite of what this sender promises.
+    (budget_ns / slot_period_ns.max(1)).clamp(1, 2) as u32
 }
 
 /// Default catch-up budget: 2 ms of audio, the same bound as the 1 ms default
@@ -442,7 +462,7 @@ impl Network {
             self.outputs.len(),
             run.config.timing,
         );
-        stream.version = initial_session_version();
+        stream.version = 0;
         let holdover_ms = std::env::var("NSP_AES67_HOLDOVER_MS")
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
@@ -450,12 +470,9 @@ impl Network {
             .unwrap_or(2000);
         let holdover_ns = i128::from(holdover_ms) * NS_PER_MS;
         let diagnostic = std::env::var("NSP_AES67_PTP_DIAGNOSTICS").as_deref() == Ok("1");
-        let catch_up_budget_ns = std::env::var("NSP_AES67_CATCH_UP_NS")
-            .ok()
-            .and_then(|value| value.parse::<i128>().ok())
-            .filter(|ns| (100_000..=20_000_000).contains(ns))
-            .unwrap_or(CATCH_UP_BUDGET_NS);
-        let max_catch_up = catch_up_slots(run.config.timing.slot_period_ns(), catch_up_budget_ns);
+        // Not tunable at runtime: a hidden switch that lets a deployment put
+        // seconds of stale audio on the wire defeats the latency contract.
+        let max_catch_up = catch_up_slots(run.config.timing.slot_period_ns(), CATCH_UP_BUDGET_NS);
         let pacer = pacer::Pacer::new();
         let slot_period_ns = run.config.timing.slot_period_ns();
         let spin_ns = spin_budget_ns(run.config.timing.packet_time_us(), slot_period_ns);
@@ -714,29 +731,35 @@ impl Network {
         if !preserve_grid {
             stream.grid = Grid::new(run.config.timing);
         }
-        stream.version += 1;
         stream.next_sap = now;
-        let descriptions: Vec<Description> = self
-            .outputs
-            .iter()
-            .enumerate()
-            .map(|(i, output)| {
-                let sdp = sdp::describe(
-                    &run.config.name,
-                    output,
-                    i,
-                    &run.config.labels,
-                    Some(reference),
-                    self.id.wrapping_add(i as u64),
-                    stream.version,
-                    run.config.timing,
-                );
-                Description {
-                    hash: sdp::crc16(sdp.as_bytes()),
-                    sdp,
-                }
-            })
-            .collect();
+        let build = |version: u64| -> Vec<Description> {
+            self.outputs
+                .iter()
+                .enumerate()
+                .map(|(i, output)| {
+                    let sdp = sdp::describe(
+                        &run.config.name,
+                        output,
+                        i,
+                        &run.config.labels,
+                        Some(reference),
+                        self.id.wrapping_add(i as u64),
+                        version,
+                        run.config.timing,
+                    );
+                    Description {
+                        hash: sdp::crc16(sdp.as_bytes()),
+                        sdp,
+                    }
+                })
+                .collect()
+        };
+        // The o= version is a pure function of the rendered SDP: two identical
+        // configurations produce the same version, and any content change
+        // (labels, group, port, ptime, clock reference) produces a new one.
+        let probe: Vec<String> = build(0).into_iter().map(|item| item.sdp).collect();
+        stream.version = content_version(&probe);
+        let descriptions = build(stream.version);
         // RFC 2974 section 3.2: a changed SDP changes the session id hash and a
         // receiver keeps the old hash until the implicit timeout
         // (max(10 x announcement period, 1 h)). Withdraw the previous session
@@ -883,24 +906,25 @@ impl Network {
     }
 }
 
-/// First SDP session version. The session id below is derived from the
-/// transport configuration and is stable across restarts; starting the version
-/// again at 1 would make a restarted sender look older than the description a
-/// receiver already holds (RFC 8866 section 5.2 wants a monotonically
-/// increasing version). Wall-clock seconds at start keeps that monotonic while
-/// the session id stays stable.
-fn initial_session_version() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(1)
-        .max(1)
-}
 
 /// Stable per-configuration session id for the SDP origin line. Using a
 /// launch timestamp makes the daemon's auto_sinks_update see a brand new
 /// session on every restart; hashing the transport configuration keeps o=
 /// stable while the stream shape is unchanged (audit 2026-11-23, item 2).
+/// FNV-1a over the rendered descriptions. The SDP o= version must change when
+/// the advertised content changes and stay stable when it does not, so a
+/// restart no longer looks like a new session.
+fn content_version(descriptions: &[String]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for text in descriptions {
+        for byte in text.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x1000_0000_01b3);
+        }
+    }
+    if hash == 0 { 1 } else { hash }
+}
+
 fn stable_session_id(config: &Config) -> u64 {
     let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
     let mut feed = |bytes: &[u8]| {
@@ -1138,13 +1162,12 @@ mod tests {
         }
     }
 
+
     #[test]
-    fn the_first_sdp_version_is_not_one_on_a_restart() {
-        // Seconds since the epoch: a restart produces a larger version for the
-        // same stable session id instead of restarting at 1.
-        let version = initial_session_version();
-        assert!(version > 1, "version {version}");
-        assert!(initial_session_version() >= version);
+    fn sdp_version_is_a_pure_function_of_the_rendered_content() {
+        assert_eq!(content_version(&["x".to_owned()]), content_version(&["x".to_owned()]));
+        assert_ne!(content_version(&["x".to_owned()]), content_version(&["y".to_owned()]));
+        assert_ne!(content_version(&[]), 0, "an empty set still yields a usable version");
     }
 
     #[test]
@@ -1163,10 +1186,10 @@ mod tests {
         // At 4 ms ptime the same budget is a single slot, not a 32 ms burst.
         assert_eq!(catch_up_slots(4_000_000, 2_000_000), 1);
         // At 125 us it allows sixteen slots, still 2 ms of audio.
-        assert_eq!(catch_up_slots(125_000, 2_000_000), 16);
+        assert_eq!(catch_up_slots(125_000, 2_000_000), 2);
         // Hostile or degenerate periods stay bounded.
-        assert_eq!(catch_up_slots(1, 20_000_000), 64);
-        assert_eq!(catch_up_slots(0, 2_000_000), 64);
+        assert_eq!(catch_up_slots(1, 20_000_000), 2);
+        assert_eq!(catch_up_slots(0, 2_000_000), 2);
         assert_eq!(catch_up_slots(1_000_000, 1), 1);
     }
 

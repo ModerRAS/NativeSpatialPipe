@@ -1175,9 +1175,10 @@ fn role_switch_from_local_to_slave_raises_the_sdp_version() {
         !ptp.is_empty(),
         "role switch to slave re-advertises ts-refclk:ptp"
     );
-    assert!(
-        sdp_version(&ptp) > local_version,
-        "role change bumps the SDP version"
+    assert_ne!(
+        sdp_version(&ptp),
+        local_version,
+        "role change yields a different content-derived SDP version"
     );
     assert_eq!(handle.ptp_status().role, ptp::Role::Slave.as_abi());
     assert_eq!(unsafe { nsp_aes67_stop(handle.0, 1500) }, 0);

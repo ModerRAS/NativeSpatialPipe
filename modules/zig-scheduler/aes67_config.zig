@@ -93,8 +93,10 @@ pub fn defaultBitDepth(rate: u32) BitDepth {
 pub const Flow = struct {
     /// Empty is allowed only when the flow comes from auto/single derivation.
     destIp: []const u8 = "",
-    /// UDP port. Strict policy defaults to 5004 and rejects any other value.
-    port: u16 = default_port,
+    /// UDP port. 0 (omitted) inherits `basePort`; any other value must be even
+    /// and in 1024-65534. Multicast flows share the base port and differ by
+    /// group; unicast flows walk base + 2k.
+    port: u16 = 0,
     channels: u16 = 8,
     channelOffset: u16 = 0,
     payloadType: ?u8 = null,

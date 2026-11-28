@@ -740,9 +740,25 @@ pub fn run(args: []const []const u8, root: []const u8) !void {
         if (session.stream.snapshot().failure != null) return error.AsioOutputFailed;
     }
     if (aes67) |*session| {
+        // One line per session instead of a per-second diagnostics file.
+        logAes67Summary(session);
         try session.stop();
         if (aes67_poll_failure) |err| return err;
         if (session.failed) return error.Aes67OutputFailed;
+    }
+}
+
+fn logAes67Summary(session: *aes67_module.Session) void {
+    const diag = session.diagnostics() catch return;
+    if (diag.counters) |counters| {
+        std.log.info("AES67 summary packets={d} silent={d} dropped={d} late={d} errors={d} bytes={d} locked={d}", .{
+            counters.packets, counters.silent, counters.dropped, counters.late, counters.errors, counters.bytes, counters.locked,
+        });
+    }
+    if (diag.ptp) |p| {
+        std.log.info("AES67 ptp role={d} source={d} domain={d} traceable={d} transitions={d} reason={s}", .{
+            p.role, p.source, p.domain, p.time_traceable, p.transitions, std.mem.sliceTo(&p.reason, 0),
+        });
     }
 }
 
