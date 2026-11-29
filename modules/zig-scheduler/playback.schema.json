@@ -572,12 +572,6 @@
           "default": 30000,
           "description": "SAP repeat interval. RFC 2974 computes max(300 s, bandwidth-based) and adds a random offset; 30 s matches the reference daemon's default."
         },
-        "framesPerPacket": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 768,
-          "description": "LEGACY fixed samples-per-packet. Omitted derives the count from sampleRate/ptimeUs; when present it must match it (48 at 1 ms, 192 at 4 ms)."
-        },
         "payloadType": {
           "type": "integer",
           "minimum": 96,
@@ -617,20 +611,6 @@
           "minimum": 0,
           "maximum": 127,
           "default": 0
-        },
-        "ringPackets": {
-          "type": "integer",
-          "minimum": 8,
-          "maximum": 1024,
-          "default": 30,
-          "description": "Deprecated and ignored: the scheduler always uses a 30 ms ring (the backlog high-water mark re-anchors, so latency never accumulates). The web editor drops the key on load."
-        },
-        "prebufferFrames": {
-          "type": "integer",
-          "minimum": 48,
-          "maximum": 48000,
-          "default": 48,
-          "description": "Deprecated and ignored: the scheduler always uses one packet of prebuffer (48 frames at 1 ms, 192 at 4 ms). The prebuffer only gates silence versus real audio, so it adds no latency. The web editor drops the key on load."
         },
         "flows": {
           "type": "array",

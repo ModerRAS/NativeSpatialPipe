@@ -69,15 +69,9 @@ The host delivers PCM in 480-frame (10 ms) blocks. That block is the end-to-end 
 
 ### Compatibility
 
-Older playback files may still carry settings that this sender no longer implements. The web editor removes them when it loads a file; a hand-edited file should leave them out. The rows below list what each setting means now.
+This AES67 configuration has no released schema to preserve. The parser is strict and rejects keys that are not listed above, including the removed `flowMode`, `portPolicy`, `redundant`, `ringPackets`, `prebufferFrames`, `framesPerPacket`, top-level `destIp`/`port`, and the PTP GM keys (`mode`, `priority1`, `priority2`, `announceTimeoutMs`, `gmCapable`, `gmUtcOffset`). Regenerate the AES67 block with the current editor instead of carrying an earlier draft forward.
 
-| Setting | Behavior |
-| --- | --- |
-| `aes67.flowMode`, `aes67.portPolicy`, `aes67.redundant` | No longer used. Flows follow the AES67 profile and the port rules above. |
-| `aes67.ringPackets`, `aes67.prebufferFrames` | Not used: the scheduler passes a 30 ms ring and one packet of prebuffer. |
-| `aes67.ptp.mode`, `priority1`, `priority2`, `announceTimeoutMs`, `gmCapable`, `gmUtcOffset` | No longer used: PTP is follow-only. |
-| `aes67.framesPerPacket` | Accepted only when it equals the sample count derived from `sampleRate` and `ptimeUs`. |
-| `aes67-diagnostics.json`, `aes67-sdp.txt` | No longer written. Use the end-of-session log lines and the SDP carried by SAP. |
+The old `aes67-diagnostics.json` and `aes67-sdp.txt` files are not written. Use the end-of-session log lines and the SDP carried by SAP.
 
 ## Migration: FLP01 sender and N150 sinks
 

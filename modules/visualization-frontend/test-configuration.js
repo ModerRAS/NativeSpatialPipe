@@ -92,7 +92,7 @@ console.log('PASS backend source selection, PCM disable, session endpoint follow
 
 // ---- AES67 fourth output backend ----
 // Flows-only: destinations live in aes67.flows; the top-level destIp/port
-// mirror is rejected. The rate is 48 kHz and the packet time is 1 or 4 ms.
+// mirror is not part of the schema. The rate is 48 kHz and the packet time is 1 or 4 ms.
 const aes67={...aes67Defaults,payloadType:96,ssrc:1314082870,srcInterfaceIp:'',ptpDomain:0,ttl:32,flows:[{destIp:'192.0.2.222',port:5004,channels:8,channelOffset:0,payloadType:96,ssrc:0,ttl:0}]};
 const asioBase={renderer:'roar',bridgeDll:'C:/bridge.dll',asioDll:'C:/asio.dll',driver:'asio:{test}',outputBackend:'asio',outputLayout:'5.1.2'};
 const aesPrepared=prepare({...asioBase,outputBackend:'aes67'},'playback');
@@ -104,15 +104,6 @@ assert.equal(aesPrepared.aes67.flows[0].port,undefined);
 for(const [key,value] of Object.entries(aes67Defaults))assert.equal(aesPrepared.aes67[key],value,'scalar default '+key);
 assert.equal(deviceChannels({outputBackend:'aes67',outputLayout:'5.1.2'}).length,8);
 assert.equal(deviceChannels({outputBackend:'aes67',outputLayout:'7.1.4'}).length,12);
-// Removed knobs (GM mode, extension, port policy, latency buffers) are
-// dropped on load so an old file cannot reintroduce them.
-const legacy={...aes67Defaults,destIp:'192.0.2.20',port:5006,ringPackets:256,flowMode:'extension',portPolicy:'explicit',prebufferFrames:4800};
-const kept=prepare({...asioBase,aes67:legacy},'playback');
-const expectedLegacy={...aes67Defaults,destIp:'192.0.2.20',port:5006,ptp:{domain:0,lockTimeoutMs:5000,timestamping:'auto'}};
-assert.deepEqual(kept.aes67,expectedLegacy);
-for(const key of ['ringPackets','flowMode','portPolicy','prebufferFrames'])assert.equal(kept.aes67[key],undefined,'removed knob '+key+' is dropped');
-assert.ok(validateAes67(kept).some(problem=>problem.path==='aes67.destIp'));
-assert.ok(validateAes67(kept).some(problem=>problem.path==='aes67.port'));
 assert.equal(finish({...asioBase,aes67:{...aes67}}).aes67.flows[0].destIp,'192.0.2.222');
 assert.equal(finish({...asioBase,aes67:{...aes67Defaults,flows:[{destIp:'',port:5004,channels:8,channelOffset:0,payloadType:96,ssrc:0,ttl:0}]}}).aes67,undefined);
 assert.deepEqual(validateAes67({...aesPrepared,aes67,outputBackend:'aes67',sourcePolicy:'fixed',sampleRate:48000}),[]);
@@ -127,7 +118,6 @@ assert.ok(invalidFlow({port:70000}));
 assert.ok(invalidFlow({channels:0}));
 assert.ok(invalidFlow({channels:9}));
 const invalidScalar=modifier=>validateAes67({...aesPrepared,aes67:{...aes67,...modifier},outputBackend:'aes67',sourcePolicy:'fixed',sampleRate:48000}).some(problem=>problem.path.startsWith('aes67.'));
-assert.ok(invalidScalar({framesPerPacket:96}));
 assert.ok(invalidScalar({payloadType:95}));
 assert.ok(invalidScalar({ssrc:-1}));
 assert.ok(invalidScalar({srcInterfaceIp:'224.0.0.1'}));

@@ -28,16 +28,13 @@ test "defaults are the AES67 baseline: 48 kHz, 1 ms, L24, 5004" {
 
 test "latency is fixed: one packet of prebuffer and a 30 ms safety ring" {
     var file = multicastFile();
-    // Legacy knobs are accepted but ignored.
-    file.prebufferFrames = 48_000;
-    file.ringPackets = 1_024;
     const one_ms = try cfg.prepare(file, 16);
     try std.testing.expectEqual(@as(u32, 48), one_ms.prebuffer_frames);
-    try std.testing.expectEqual(@as(u16, 30), one_ms.ring_packets);
+    try std.testing.expectEqual(@as(u16, 30), one_ms.ring_ms);
     file.ptimeUs = 4_000;
     const four_ms = try cfg.prepare(file, 2);
     try std.testing.expectEqual(@as(u32, 192), four_ms.prebuffer_frames);
-    try std.testing.expectEqual(@as(u16, 30), four_ms.ring_packets);
+    try std.testing.expectEqual(@as(u16, 30), four_ms.ring_ms);
 }
 
 test "16ch at 48k/1ms splits into two 8ch flows on shared port 5004" {
@@ -131,33 +128,6 @@ test "explicit 10ch L24 at 1 ms exceeds the eight-channel profile" {
     try std.testing.expectError(error.InvalidAes67FlowChannels, cfg.prepare(file, 10));
 }
 
-test "legacy mirror format is rejected" {
-    var file = cfg.File{
-        .destIp = "239.1.0.1",
-        .port = 5010,
-        .flows = &.{.{ .destIp = "239.1.0.1", .channels = 8, .channelOffset = 0 }},
-        .srcInterfaceIp = "192.0.2.63",
-    };
-    try std.testing.expectError(error.Aes67LegacyMirrorFormat, cfg.prepare(file, 8));
-    file.destIp = null;
-    file.port = null;
-    _ = try cfg.prepare(file, 8);
-}
-
-test "removed AES67 switches still parse and stay inert" {
-    const json =
-        \\{"groupBase":"239.69.0.1","srcInterfaceIp":"192.0.2.63","ringPackets":512,"prebufferFrames":480,"portPolicy":"strict","flowMode":"standard","redundant":false,"ptp":{"domain":0,"lockTimeoutMs":15000,"timestamping":"auto","mode":"slave","priority1":128,"priority2":128,"announceTimeoutMs":6000,"gmCapable":false}}
-    ;
-    var parsed = try std.json.parseFromSlice(cfg.File, std.testing.allocator, json, .{});
-    defer parsed.deinit();
-    try std.testing.expectEqualStrings("strict", parsed.value.portPolicy.?);
-    try std.testing.expectEqualStrings("slave", parsed.value.ptp.?.mode.?);
-    const prepared = try cfg.prepare(parsed.value, 2);
-    try std.testing.expectEqual(@as(u32, 48), prepared.prebuffer_frames);
-    try std.testing.expectEqual(@as(u16, 30), prepared.ring_packets);
-    try std.testing.expectEqual(@as(u16, 1_000), prepared.packet_time_us);
-}
-
 test "SAP address defaults to 224.2.127.254 and is configurable" {
     const defaults = try cfg.prepare(multicastFile(), 2);
     try std.testing.expectEqual([4]u8{ 224, 2, 127, 254 }, defaults.sap_address);
@@ -175,16 +145,12 @@ test "SAP address defaults to 224.2.127.254 and is configurable" {
     try std.testing.expectError(error.InvalidAes67SapInterval, cfg.prepare(file, 2));
 }
 
-test "codec selection and frames-per-packet cross checks" {
+test "codec selection" {
     var file = multicastFile();
     file.codec = .L16;
-    var prepared = try cfg.prepare(file, 8);
+    const prepared = try cfg.prepare(file, 8);
     try std.testing.expectEqual(cfg.BitDepth.L16, prepared.bit_depth);
-    file.framesPerPacket = 48;
-    prepared = try cfg.prepare(file, 8);
     try std.testing.expectEqual(@as(u16, 48), prepared.frames_per_packet);
-    file.framesPerPacket = 44;
-    try std.testing.expectError(error.UnsupportedAes67PacketFrames, cfg.prepare(file, 8));
 }
 
 test "channel map must be a permutation" {

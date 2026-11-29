@@ -79,12 +79,10 @@ test "AES67 schema block matches the disabled-by-default transport contract" {
     const flows = field(properties, "flows");
     try std.testing.expect(flows == .object);
     try std.testing.expectEqualStrings("array", field(flows, "type").string);
-    const frames = field(properties, "framesPerPacket");
-    try std.testing.expectEqualStrings("integer", field(frames, "type").string);
-    try std.testing.expectEqual(@as(i64, 768), field(frames, "maximum").integer);
+    try std.testing.expect(field(properties, "framesPerPacket") == .null);
+    try std.testing.expect(field(properties, "ringPackets") == .null);
+    try std.testing.expect(field(properties, "prebufferFrames") == .null);
     try std.testing.expectEqual(@as(i64, cfg.default_payload_type), field(field(properties, "payloadType"), "default").integer);
-    try std.testing.expectEqual(@as(i64, cfg.default_ring_packets), field(field(properties, "ringPackets"), "default").integer);
-    try std.testing.expectEqual(@as(i64, cfg.default_prebuffer_frames), field(field(properties, "prebufferFrames"), "default").integer);
     try std.testing.expectEqual(@as(i64, 96), field(field(properties, "payloadType"), "minimum").integer);
     try std.testing.expectEqual(@as(i64, 127), field(field(properties, "payloadType"), "maximum").integer);
     // The PTP block carries only the domain, the lock deadline and the
@@ -95,6 +93,10 @@ test "AES67 schema block matches the disabled-by-default transport contract" {
     try std.testing.expect(field(ptpProperties, "timestamping") != .null);
     try std.testing.expect(field(ptpProperties, "mode") == .null);
     try std.testing.expect(field(ptpProperties, "priority1") == .null);
+    try std.testing.expect(field(ptpProperties, "priority2") == .null);
+    try std.testing.expect(field(ptpProperties, "announceTimeoutMs") == .null);
+    try std.testing.expect(field(ptpProperties, "gmCapable") == .null);
+    try std.testing.expect(field(ptpProperties, "gmUtcOffset") == .null);
 }
 
 test "AES67 conditional branch requires config and 48 kHz while ASIO/AoIP/WASAPI branches survive" {

@@ -5,20 +5,16 @@ export const layoutFor=id=>outputLayouts.find(p=>p.id===id)??outputLayouts.find(
 // always follow outputLayout. WASAPI is the only stereo device path.
 export const deviceChannels=value=>value.outputBackend==='wasapi'?['L','R']:layoutFor(value.outputLayout).channels;
 // AES67 RTP/L24 transport defaults, matching modules/zig-scheduler/aes67_config.zig.
-// E16 flows-only: destinations live exclusively in aes67.flows; the legacy
-// top-level destIp/port mirror is gone from the model and from saved files.
-// aes67.name is deliberately absent: an unset name means the runtime picks
-// NSP-<COMPUTERNAME>, and saving must not inject a default for it.
-// framesPerPacket is a LEGACY key (the backend still accepts it when it agrees
-// with sampleRate/ptimeUs); the editor drives packetization through
-// aes67.ptimeUs and strips the legacy field on load so the two can never drift.
+// Destinations live exclusively in aes67.flows. aes67.name is deliberately
+// absent: an unset name means the runtime picks NSP-<COMPUTERNAME>, and saving
+// must not inject a default for it. Packetization is driven by aes67.ptimeUs.
 export const aes67Defaults={ptimeUs:1000,payloadType:96,ssrc:0,srcInterfaceIp:'',ptpDomain:0,ttl:32,sapAddress:'',sapIntervalMs:30000};
 // One AES67 RTP flow carries at most 8 L24 channels (48 frames x 8 ch x 3 B
 // = 1152 B <= the 1440 B RFC 3550 budget). The backend accepts 1-8 explicit
 // flows whose contiguous channel offsets sum to the layout channel count; the
 // panel proposes the minimal ceil(channels/8) split. Destinations live only in
 // playback.json (aes67.flows), addresses are never derived at runtime, and the
-// removed top-level destIp/port mirror is rejected as a legacy format.
+// top-level destIp/port mirror is not part of the schema.
 export const aes67MaxFlowChannels=8;
 // The scheduler accepts the 1 ms media profile and the optional 4 ms row only
 // (aes67_config.zig supported_packet_times_us).
@@ -101,14 +97,10 @@ export function prepare(config,id){
   value.outputBackend??='asio';normalizeSourcePolicy(value);value.aoip??={interfaceIp:'',masterIp:'',mac:'',name:'NSP Native AoIP',prebufferFrames:960,txLatencyUs:4000,framesPerPacket:32};value.aoip.name??='NSP Native AoIP';value.aoip.prebufferFrames??=960;value.aoip.txLatencyUs??=4000;value.aoip.framesPerPacket??=32;
   // The scheduler validates the AES67 block even while another backend is
   // selected, so normalise it in place instead of dropping or recreating it.
-  // Removed switches are dropped on load so an old file cannot reintroduce
-  // settings the backend ignores.
-  if(value.aes67&&typeof value.aes67==='object'){value.aes67={...aes67Defaults,...value.aes67};delete value.aes67.framesPerPacket;for(const key of ['flowMode','portPolicy','ringPackets','prebufferFrames','redundant'])delete value.aes67[key];}
+  if(value.aes67&&typeof value.aes67==='object'){value.aes67={...aes67Defaults,...value.aes67};}
   else if(value.outputBackend==='aes67')value.aes67={...aes67Defaults,flows:proposeAes67Flows(layoutFor(value.outputLayout).channels.length)};
   if(value.aes67?.ptp==null&&value.aes67)value.aes67.ptp={domain:value.aes67.ptpDomain,lockTimeoutMs:5000,timestamping:'auto'};
   else if(value.aes67?.ptp&&typeof value.aes67.ptp==='object'&&!Array.isArray(value.aes67.ptp))value.aes67.ptp={domain:0,lockTimeoutMs:5000,timestamping:'auto',...value.aes67.ptp};
-  // PTP is follow-only; drop the retired topology and GM keys on load.
-  if(value.aes67?.ptp&&typeof value.aes67.ptp==='object')for(const key of ['mode','priority1','priority2','announceTimeoutMs','gmCapable','gmUtcOffset'])delete value.aes67.ptp[key];
   value.recording??={};value.recording.pcm??=false;value.recording.telemetrySnapshots??=false;value.recording.rawStreamStats??=false;
   if(value.notebookFilterFile&&!value.lsac){
    value.lsac={enabled:true,filterFile:value.notebookFilterFile,virtualBass:value.notebookVirtualBass,loudness:value.outputProcessing?.loudness};
@@ -166,7 +158,6 @@ export function finish(value){
  // transport state for the next AES67 session. Drop only the editor-created
  // placeholder (empty flow-1 destination) the user never filled in.
  if(value.outputBackend!=='aes67'&&Array.isArray(value.aes67?.flows)&&value.aes67.flows.length>0&&
-    !Object.hasOwn(value.aes67,'destIp')&&!Object.hasOwn(value.aes67,'port')&&
     value.aes67.flows.every(flow=>String(flow?.destIp??'').trim()==='')){
     // Keep the user's device name / source interface / PTP block for the next
     // AES67 session; only the empty placeholder rows are dropped. A block with
@@ -229,7 +220,6 @@ export function proposeAes67Flows(channels,first={},maxPerFlow=aes67MaxFlowChann
 // default) and increment unicast ports by 2 from the flow-1 port.
 export function materializeAes67Destinations(aes){
  if(!Array.isArray(aes?.flows)||aes.flows.length===0||aes.flows.length>8)return;
- if(Object.hasOwn(aes,'destIp')||Object.hasOwn(aes,'port'))return;
  const first=aes.flows[0];
  if(typeof first?.destIp!=='string'||!isAes67Destination(first.destIp))return;
  const base=parseIpv4(first.destIp),sessionPort=aes.basePort??5004,basePort=first.port??sessionPort;
@@ -248,7 +238,7 @@ export function materializeAes67Destinations(aes){
  });
 }
 // Re-plan flow widths to a new channel count while keeping each flow's
-// explicit destination/port/SSRC overrides (same rule the ptime/flowMode
+// explicit destination/port/SSRC overrides (same rule the ptime/packing
 // replan uses). Shared by layout changes and backend switches so both paths
 // agree and extension packing is honored.
 export function replanAes67ForLayout(aes,channels){
@@ -298,17 +288,14 @@ export function deriveAes67Flows(aes,channels){
 const intRange=(value,min,max)=>Number.isInteger(value)&&value>=min&&value<=max;
 export function aes67BlockProblems(aes,channels){
  const problems=[];
- // E16 flows-only: destinations are validated per flow; a block without
- // any flow row is simply incomplete.
+ // Destinations are validated per flow; a block without any flow row is
+ // simply incomplete.
  const flows=Array.isArray(aes?.flows)?aes.flows:[];
- for(const key of ['destIp','port'])if(Object.hasOwn(aes,key))problems.push({path:'aes67.'+key,message:'旧版 AES67 目标字段 '+key+' 已移除。请用高级 JSON 删除该字段并将目标写入 aes67.flows。'});
  if(flows.length>8)problems.push({path:'aes67.flows',message:'AES67 最多支持 8 条流'});
  if(!flows.length)problems.push({path:'aes67.flows.0.destIp',message:'AES67 后端需要完整的 aes67 网络配置'});
- // ptimeUs drives packetization; the LEGACY framesPerPacket key is accepted
- // only when it agrees with the derived sample count. The editor removes it.
+ // ptimeUs drives packetization.
  const samples=aes67SamplesPerPacket(Number(aes?.sampleRate??48000),aes?.ptimeUs??1000);
  if(samples===null)problems.push({path:'aes67.ptimeUs',message:'AES67 ptimeUs 必须是 1000 或 4000 微秒'});
- else if(Object.hasOwn(aes??{},'framesPerPacket')&&aes.framesPerPacket!==samples)problems.push({path:'aes67.framesPerPacket',message:'旧版 framesPerPacket（'+aes.framesPerPacket+'）与 ptimeUs 推导的每包帧数（'+samples+'）不一致，请删除该字段'});
  if(Object.hasOwn(aes??{},'sapAddress')&&String(aes.sapAddress??'')!==''&&!multicastIpv4(aes.sapAddress))problems.push({path:'aes67.sapAddress',message:'AES67 SAP 组必须是空或有效的组播 IPv4'});
  if(Object.hasOwn(aes??{},'sapIntervalMs')&&!intRange(aes.sapIntervalMs,1000,300000))problems.push({path:'aes67.sapIntervalMs',message:'AES67 SAP 间隔必须在 1000–300000 ms'});
  if(!intRange(aes?.payloadType,96,127))problems.push({path:'aes67.payloadType',message:'AES67 payloadType 必须在 96–127'});

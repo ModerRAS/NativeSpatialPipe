@@ -12,7 +12,6 @@
   "asioDll": "",
   "driver": "",
   "aes67": {
-    "framesPerPacket": 48,
     "payloadType": 96,
     "ssrc": 0,
     "srcInterfaceIp": "192.0.2.63",

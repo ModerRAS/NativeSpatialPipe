@@ -228,17 +228,16 @@ pub const Session = struct {
             labels[index] = try arena.allocator().dupeZ(u8, preset.labels[source]);
         }
         // The ABI field is milliseconds, while the config stores source frames.
-        // prepare() fixes both values, so legacy ringPackets/prebufferFrames do
-        // not reach the DLL.
+        // prepare() fixes both values.
         const prebuffer_ms = prebufferMilliseconds(prepared.prebuffer_frames, prepared.sample_rate);
-        if (prebuffer_ms == 0 or prebuffer_ms > @min(prepared.ring_packets, 1000)) {
-            std.log.err("AES67 prebuffer {d} frames needs {d} ms; ring holds {d} ms", .{ prepared.prebuffer_frames, prebuffer_ms, prepared.ring_packets });
+        if (prebuffer_ms == 0 or prebuffer_ms > @min(prepared.ring_ms, 1000)) {
+            std.log.err("AES67 prebuffer {d} frames needs {d} ms; ring holds {d} ms", .{ prepared.prebuffer_frames, prebuffer_ms, prepared.ring_ms });
             return error.Aes67PrebufferExceedsRing;
         }
         const config = Config{
             .channels = @intCast(channels),
             .sample_rate = prepared.sample_rate,
-            .buffer_ms = prepared.ring_packets,
+            .buffer_ms = prepared.ring_ms,
             .prebuffer_ms = prebuffer_ms,
             .timestamping = @intFromEnum(ptp.timestamping),
             .lock_timeout_ms = ptp.lockTimeoutMs,

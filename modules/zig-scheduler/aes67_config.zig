@@ -19,11 +19,8 @@ pub const default_payload_type: u8 = 96;
 /// RFC 3550 sec 5.1 line 857-862: SSRC should be random. Zero asks the module
 /// to pick a random per-session base and keep flow k = base + k.
 pub const default_ssrc: u32 = 0;
-/// Ring capacity in milliseconds (the historical field name says packets).
-/// It is a safety valve, never the latency target.
-pub const default_ring_packets: u16 = 30;
-/// Legacy file default; prepare() replaces it with one packet.
-pub const default_prebuffer_frames: u32 = 48;
+/// Fixed safety ring, in milliseconds. Not user-tunable.
+pub const fixed_ring_ms: u16 = 30;
 pub const default_ptp_domain: u16 = 0;
 pub const default_ttl: u8 = 32;
 pub const default_sap_interval_ms: u32 = 30_000;
@@ -108,15 +105,6 @@ pub const Ptp = struct {
     domain: u16 = default_ptp_domain,
     lockTimeoutMs: u32 = 5000,
     timestamping: Timestamping = .auto,
-    /// LEGACY grandmaster-engine keys. Accepted and ignored: the sender only
-    /// follows an external GM now. Keeping them known lets a playback.json
-    /// written by an older build load after an upgrade.
-    mode: ?[]const u8 = null,
-    priority1: ?u16 = null,
-    priority2: ?u16 = null,
-    announceTimeoutMs: ?u32 = null,
-    gmCapable: ?bool = null,
-    gmUtcOffset: ?i32 = null,
 
     pub fn validate(self: Ptp) !void {
         if (self.domain > 127) return error.InvalidAes67PtpDomain;
@@ -126,13 +114,6 @@ pub const Ptp = struct {
 
 /// Parsed playback.json aes67 object. Slices borrow the parsed document.
 pub const File = struct {
-    /// LEGACY single-flow destination of the removed mirror format: rejected.
-    destIp: ?[]const u8 = null,
-    /// LEGACY single-flow port, same treatment as destIp.
-    port: ?u16 = null,
-    /// LEGACY fixed frames-per-packet. When present it must agree with the
-    /// (sample rate, packet time) sample count, otherwise it is rejected.
-    framesPerPacket: ?u16 = null,
     /// Sampling rate: 48 kHz only (AES67 mandatory; no resampler).
     sampleRate: u32 = 48_000,
     /// Packet time in microseconds: 1000 or 4000.
@@ -158,14 +139,6 @@ pub const File = struct {
     /// receiver device lists. Empty = unset (session open derives
     /// NSP-<COMPUTERNAME>); otherwise trimmed length <= 63 printable ASCII.
     name: []const u8 = "",
-    ringPackets: u16 = default_ring_packets,
-    prebufferFrames: u32 = default_prebuffer_frames,
-    /// LEGACY removed switches. Old playback.json files still carry them; they
-    /// are accepted and ignored so an upgrade does not fail validation. The
-    /// web UI strips them the next time the file is saved.
-    flowMode: ?[]const u8 = null,
-    portPolicy: ?[]const u8 = null,
-    redundant: ?bool = null,
     ttl: u8 = default_ttl,
     /// Emit RFC 4570 source-filter for multicast flows. Default on: the daemon
     /// always emits it and SSM/IGMPv3 receivers need it (audit 2026-11-23 item 6).
@@ -296,7 +269,7 @@ pub const Prepared = struct {
     src_interface_ip: ?[4]u8,
     ptp_gmid: ?[23]u8,
     ptp_domain: u16,
-    ring_packets: u16,
+    ring_ms: u16,
     prebuffer_frames: u32,
     channels: u16,
     flow_count: u8,
@@ -390,9 +363,6 @@ pub fn prepare(file: File, channels: usize) !Prepared {
     const samples = samplesPerPacket(file.sampleRate, file.ptimeUs) orelse return error.InvalidAes67Ptime;
     const bit_depth = file.codec orelse defaultBitDepth(file.sampleRate);
     const bytes_per_sample = bit_depth.bytes();
-    if (file.framesPerPacket) |frames_per_packet| {
-        if (frames_per_packet != samples) return error.UnsupportedAes67PacketFrames;
-    }
     const fit = maxChannelsPerFlow(samples, bytes_per_sample);
     // AES67 1-8 channels per flow, lowered by the 1440-byte payload budget.
     const flow_cap = @min(standard_flow_channels, fit);
@@ -414,8 +384,6 @@ pub fn prepare(file: File, channels: usize) !Prepared {
     }
     var base_group: ?Destination = null;
     if (file.groupBase.len != 0) base_group = try resolveDestination(file.groupBase);
-
-    if (file.destIp != null or file.port != null) return error.Aes67LegacyMirrorFormat;
 
     var source: ?[4]u8 = null;
     if (file.srcInterfaceIp.len != 0) {
@@ -444,7 +412,7 @@ pub fn prepare(file: File, channels: usize) !Prepared {
         .ptp_domain = file.ptpDomain,
         // Latency is fixed, not user-tunable: one packet of prebuffer (only
         // the silence/real-audio gate) and a 30 ms safety ring.
-        .ring_packets = default_ring_packets,
+        .ring_ms = fixed_ring_ms,
         .prebuffer_frames = samples,
         .channels = total,
         .flow_count = 1,
