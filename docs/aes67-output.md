@@ -63,7 +63,7 @@ Fields:
 
 ### Latency
 
-The ring is a safety buffer, not a latency target. Prebuffer is one packet (48 frames at 1 ms, 192 at 4 ms) and only decides silence versus real audio, so it adds no delay. A backlog above one packet plus two packets of slack is dropped and the queue re-anchors; a 20 ms guard keeps a fast producer from re-anchoring on every block. Late blocks are dropped, and missing slices are zero-filled. There are no user-tunable latency knobs.
+The ring is a safety buffer, not a latency target. Prebuffer is one packet (48 frames at 1 ms, 192 at 4 ms) and only decides silence versus real audio, so it adds no delay. A steady 10 ms host block fills at most one block and the 1 ms pacer drains it; the ring never treats a block's arrival as backlog. Capacity (30 ms) is the only bound: only a producer jump larger than the whole ring re-anchors, late blocks are trimmed, and missing slices are zero-filled. A producer that outruns the capacity is rejected instead of silently discarding audio the pacer was about to send. There are no user-tunable latency knobs.
 
 The host delivers PCM in 480-frame (10 ms) blocks. That block is the end-to-end floor regardless of ptime; lower latency requires a smaller host block, which is a separate decision.
 
@@ -108,7 +108,7 @@ The SDP emits `a=clock-domain:PTPv2 <domain>`, `a=ts-refclk:ptp=IEEE1588-2008:<G
 Counters and PTP status are exported through `nsp_aes67_counters`, `nsp_aes67_ptp_status` and `nsp_aes67_ring_stats`. The scheduler logs up to four lines at the end of a session (or on failure):
 
 - `AES67 summary`: sent/silent/dropped/late packets, RTP bytes and lock state.
-- `AES67 ring`: re-anchors (drop-the-backlog resyncs), queued frames and ring capacity.
+- `AES67 ring`: re-anchors (producer jumps larger than the ring), queued frames and ring capacity.
 - `AES67 blocks`: producer blocks, blocks that arrived more than 1 ms late, and the minimum/maximum gap between blocks. `late=0` and a maximum gap near the 10 ms block period mean the one-packet cushion has headroom.
 - `AES67 ptp`: role, source, domain, transitions and reason.
 

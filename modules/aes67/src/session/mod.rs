@@ -187,14 +187,11 @@ impl Session {
         };
         let run = Arc::new(Run {
             audio: Mutex::new(Audio {
-                // Latency bound: prebuffer plus two packets of slack. Above
-                // that the ring drops the backlog and re-anchors.
-                ring: Ring::with_limits(
-                    config.capacity,
-                    config.channels,
-                    config.prebuffer + 2 * config.timing.samples_per_packet() as usize,
-                    u64::from(config.timing.sample_rate()) / 50,
-                ),
+                // Capacity is the only bound. A steady 10 ms block fills at
+                // most one block; the ring must never treat its arrival as
+                // backlog. Re-anchoring is reserved for a producer jump larger
+                // than the whole ring (see Ring::copy).
+                ring: Ring::new(config.capacity, config.channels),
                 accept: true,
                 discard: false,
             }),

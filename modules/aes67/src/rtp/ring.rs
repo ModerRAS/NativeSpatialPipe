@@ -17,13 +17,6 @@ pub struct Ring {
     channels: usize,
     next_host: Option<u64>,
     resyncs: u64,
-    /// Backlog above which `copy` drops the queue and re-anchors on the newest
-    /// block instead of letting latency accumulate.
-    high_water_frames: usize,
-    /// No re-anchor before this host frame, so a persistently fast producer
-    /// does not re-anchor (and click) on every block.
-    guard_until: u64,
-    guard_frames: u64,
 }
 
 pub struct Accepted {
@@ -32,25 +25,12 @@ pub struct Accepted {
 
 impl Ring {
     pub fn new(capacity_frames: usize, channels: usize) -> Self {
-        Self::with_limits(capacity_frames, channels, capacity_frames, 0)
-    }
-    /// `high_water_frames` bounds latency, `guard_frames` is the minimum
-    /// host-frame distance between two re-anchors.
-    pub fn with_limits(
-        capacity_frames: usize,
-        channels: usize,
-        high_water_frames: usize,
-        guard_frames: u64,
-    ) -> Self {
         Self {
             samples: VecDeque::with_capacity(capacity_frames * channels),
             capacity_frames,
             channels,
             next_host: None,
             resyncs: 0,
-            high_water_frames: high_water_frames.min(capacity_frames),
-            guard_until: 0,
-            guard_frames,
         }
     }
     pub fn frames(&self) -> usize {
@@ -83,19 +63,6 @@ impl Ring {
     ) -> Option<Accepted> {
         let frames = (input.len() / inputs) as u64;
         let end = first.checked_add(frames)?;
-        // Latency bound: a backlog above the high water mark means the producer
-        // ran ahead of the pacer. Drop the stale audio and continue from the
-        // newest block instead of carrying the delay forward.
-        if self.high_water_frames < self.capacity_frames
-            && self.next_host.is_some()
-            && first >= self.guard_until
-            && self.frames().saturating_add(frames as usize) > self.high_water_frames
-        {
-            self.samples.clear();
-            self.next_host = Some(first);
-            self.resyncs = self.resyncs.saturating_add(1);
-            self.guard_until = first.saturating_add(self.guard_frames);
-        }
         let cursor = self.next_host.unwrap_or(first);
         let late = cursor.saturating_sub(first).min(frames);
         let gap = first.saturating_sub(cursor);
@@ -151,20 +118,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_backlog_above_the_high_water_mark_reanchors_on_the_newest_block() {
-        // Capacity 100 frames, high water 10, guard 16 frames.
-        let mut ring = Ring::with_limits(100, 1, 10, 16);
-        assert!(ring.copy(0, &[1.0; 8], 1, &[0]).is_some());
-        // 8 buffered + 8 new exceeds the high water mark: drop and re-anchor.
-        let accepted = ring.copy(8, &[2.0; 8], 1, &[0]).unwrap();
-        assert_eq!(accepted.late, 0);
-        assert_eq!(ring.frames(), 8, "only the newest block survives");
-        assert_eq!(ring.resyncs(), 1);
-        // Inside the guard window the ring keeps buffering instead of
-        // re-anchoring again on every block.
-        assert!(ring.copy(16, &[3.0; 8], 1, &[0]).is_some());
-        assert_eq!(ring.resyncs(), 1);
-        assert_eq!(ring.frames(), 16);
+    fn steady_10_ms_blocks_are_drained_without_reanchoring() {
+        // 10 ms producer blocks, 1 ms output slots. The old high-water rule
+        // compared a whole 480-frame block against 144 frames and cleared the
+        // ring on every arrival, which dropped the block the pacer was about to
+        // send. A steady producer must simply fill 480 frames and be drained.
+        const SLOT: usize = 48;
+        const BLOCK: usize = 10 * SLOT;
+        let mut ring = Ring::new(30 * SLOT, 1);
+        let mut first = 0u64;
+        for period in 0..1_000 {
+            assert!(ring.copy(first, &[0.5; BLOCK], 1, &[0]).is_some());
+            first += BLOCK as u64;
+            for slot in 0..10 {
+                let mut out = [0.0f32; SLOT];
+                assert!(
+                    !ring.consume(&mut out),
+                    "under-run at period {period} slot {slot}"
+                );
+                assert!(out.iter().all(|sample| *sample == 0.5));
+            }
+            assert_eq!(ring.frames(), 0, "ring did not drain at period {period}");
+        }
+        assert_eq!(ring.resyncs(), 0);
     }
 
     #[test]
