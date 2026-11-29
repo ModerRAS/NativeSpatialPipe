@@ -65,7 +65,7 @@ Fields:
 
 The ring is a safety buffer, not a latency target. Prebuffer is one packet (48 frames at 1 ms, 192 at 4 ms) and only decides silence versus real audio, so it adds no delay. A steady 10 ms host block fills at most one block and the 1 ms pacer drains it; the ring never treats a block's arrival as backlog. Capacity (30 ms) is the only bound: only a producer jump larger than the whole ring re-anchors, late blocks are trimmed, and missing slices are zero-filled. A producer that outruns the capacity is rejected instead of silently discarding audio the pacer was about to send. There are no user-tunable latency knobs.
 
-The host delivers PCM in 480-frame (10 ms) blocks. That block is the end-to-end floor regardless of ptime; lower latency requires a smaller host block, which is a separate decision.
+The host delivers PCM in 480-frame (10 ms) blocks. That block is not an extra queue: it is the capture/render unit. Its duration sets the age of the oldest sample in a completed block, so an acoustic end-to-end number that counts sample age includes up to 10 ms. The time from block completion to RTP wire is separate and is the figure comparable to a backend's transmit latency; with a one-packet prebuffer it can be on the order of the 1 ms ptime, not another 10 ms. Always state which definition a latency number uses.
 
 ### Compatibility
 
