@@ -19,9 +19,10 @@ pub const default_payload_type: u8 = 96;
 /// RFC 3550 sec 5.1 line 857-862: SSRC should be random. Zero asks the module
 /// to pick a random per-session base and keep flow k = base + k.
 pub const default_ssrc: u32 = 0;
-/// Ring capacity in milliseconds: a safety valve, never the latency target.
+/// Ring capacity in milliseconds (the historical field name says packets).
+/// It is a safety valve, never the latency target.
 pub const default_ring_packets: u16 = 30;
-/// Legacy field; prepare() fixes the prebuffer to one packet.
+/// Legacy file default; prepare() replaces it with one packet.
 pub const default_prebuffer_frames: u32 = 48;
 pub const default_ptp_domain: u16 = 0;
 pub const default_ttl: u8 = 32;
@@ -107,8 +108,15 @@ pub const Ptp = struct {
     domain: u16 = default_ptp_domain,
     lockTimeoutMs: u32 = 5000,
     timestamping: Timestamping = .auto,
-    /// aes67.ptp.mode (frozen key). Default slave keeps the
-    /// pre-existing wait-for-external-GM behavior.
+    /// LEGACY grandmaster-engine keys. Accepted and ignored: the sender only
+    /// follows an external GM now. Keeping them known lets a playback.json
+    /// written by an older build load after an upgrade.
+    mode: ?[]const u8 = null,
+    priority1: ?u16 = null,
+    priority2: ?u16 = null,
+    announceTimeoutMs: ?u32 = null,
+    gmCapable: ?bool = null,
+    gmUtcOffset: ?i32 = null,
 
     pub fn validate(self: Ptp) !void {
         if (self.domain > 127) return error.InvalidAes67PtpDomain;
@@ -152,6 +160,12 @@ pub const File = struct {
     name: []const u8 = "",
     ringPackets: u16 = default_ring_packets,
     prebufferFrames: u32 = default_prebuffer_frames,
+    /// LEGACY removed switches. Old playback.json files still carry them; they
+    /// are accepted and ignored so an upgrade does not fail validation. The
+    /// web UI strips them the next time the file is saved.
+    flowMode: ?[]const u8 = null,
+    portPolicy: ?[]const u8 = null,
+    redundant: ?bool = null,
     ttl: u8 = default_ttl,
     /// Emit RFC 4570 source-filter for multicast flows. Default on: the daemon
     /// always emits it and SSM/IGMPv3 receivers need it (audit 2026-11-23 item 6).

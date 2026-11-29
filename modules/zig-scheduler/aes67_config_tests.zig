@@ -28,7 +28,7 @@ test "defaults are the AES67 baseline: 48 kHz, 1 ms, L24, 5004" {
 
 test "latency is fixed: one packet of prebuffer and a 30 ms safety ring" {
     var file = multicastFile();
-    // The legacy knobs are accepted for old files but no longer drive latency.
+    // Legacy knobs are accepted but ignored.
     file.prebufferFrames = 48_000;
     file.ringPackets = 1_024;
     const one_ms = try cfg.prepare(file, 16);
@@ -142,6 +142,20 @@ test "legacy mirror format is rejected" {
     file.destIp = null;
     file.port = null;
     _ = try cfg.prepare(file, 8);
+}
+
+test "removed AES67 switches still parse and stay inert" {
+    const json =
+        \\{"groupBase":"239.69.0.1","srcInterfaceIp":"192.0.2.63","ringPackets":512,"prebufferFrames":480,"portPolicy":"strict","flowMode":"standard","redundant":false,"ptp":{"domain":0,"lockTimeoutMs":15000,"timestamping":"auto","mode":"slave","priority1":128,"priority2":128,"announceTimeoutMs":6000,"gmCapable":false}}
+    ;
+    var parsed = try std.json.parseFromSlice(cfg.File, std.testing.allocator, json, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("strict", parsed.value.portPolicy.?);
+    try std.testing.expectEqualStrings("slave", parsed.value.ptp.?.mode.?);
+    const prepared = try cfg.prepare(parsed.value, 2);
+    try std.testing.expectEqual(@as(u32, 48), prepared.prebuffer_frames);
+    try std.testing.expectEqual(@as(u16, 30), prepared.ring_packets);
+    try std.testing.expectEqual(@as(u16, 1_000), prepared.packet_time_us);
 }
 
 test "SAP address defaults to 224.2.127.254 and is configurable" {
