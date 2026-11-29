@@ -44,8 +44,8 @@ function field(container,path,label,type='number',options=null,note='',offset=0)
      next=migrateLayout(next,working.outputLayout,next.outputLayout);
      if(Array.isArray(next.aes67?.flows)&&next.aes67.flows.length){
       const count=layoutFor(next.outputLayout).channels.length;
- // Same re-plan as the ptime path: per-flow widths follow the packet time
-      // explicit overrides survive a layout change.
+      // A layout change re-plans the flow split by channel count; explicit
+      // per-flow overrides survive.
       if(next.aes67.flows.reduce((sum,flow)=>sum+(flow?.channels??0),0)!==count)replanAes67ForLayout(next.aes67,count);
      }
     }

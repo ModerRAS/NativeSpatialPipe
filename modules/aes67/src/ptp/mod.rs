@@ -152,7 +152,7 @@ pub struct Config {
     pub local_event_port: u16,
     pub local_general_port: u16,
     /// Foreign-master timeout floor (AES67 Annex A announceReceiptTimeout
-    /// default 3 x 2 s = 6 s). Deliberately not user-configurable.
+    /// default 3 x 2 s = 6 s). Not user-configurable.
     pub announce_timeout_ns: i128,
 }
 impl Default for Config {

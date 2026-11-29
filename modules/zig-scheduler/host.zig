@@ -740,7 +740,7 @@ pub fn run(args: []const []const u8, root: []const u8) !void {
         if (session.stream.snapshot().failure != null) return error.AsioOutputFailed;
     }
     if (aes67) |*session| {
-        // One line per session instead of a per-second diagnostics file.
+        // Session summary only; the sender writes no per-second diagnostics file.
         logAes67Summary(session);
         try session.stop();
         if (aes67_poll_failure) |err| return err;

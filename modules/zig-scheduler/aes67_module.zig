@@ -58,8 +58,7 @@ const Config = extern struct {
     sap_address: [4]u8 = .{ 224, 2, 127, 254 },
     bit_depth: u8 = 0,
     reserved: [7]u8 = .{0} ** 7,
-    // Appended 168-byte revision: PTP topology mode.
-    /// Former PTP topology fields; reserved and must stay zero.
+    /// Reserved (PTP topology, BMCA and GM datasets used to live here).
     reserved3: [16]u8 = .{0} ** 16,
 };
 comptime {
@@ -229,17 +228,17 @@ pub const Session = struct {
             labels[index] = try arena.allocator().dupeZ(u8, preset.labels[source]);
         }
         // The ABI field is milliseconds, while the config stores source frames.
-        // Round up so the ring always covers the requested frames, and reject a
-        // prebuffer the ring cannot hold before configure() can only answer -22.
-        const prebuffer_ms = prebufferMilliseconds(net.prebufferFrames, prepared.sample_rate);
-        if (prebuffer_ms == 0 or prebuffer_ms > @min(net.ringPackets, 1000)) {
-            std.log.err("AES67 prebuffer {d} frames needs {d} ms; ring holds {d} ms", .{ net.prebufferFrames, prebuffer_ms, net.ringPackets });
+        // prepare() fixes both values, so legacy ringPackets/prebufferFrames do
+        // not reach the DLL.
+        const prebuffer_ms = prebufferMilliseconds(prepared.prebuffer_frames, prepared.sample_rate);
+        if (prebuffer_ms == 0 or prebuffer_ms > @min(prepared.ring_packets, 1000)) {
+            std.log.err("AES67 prebuffer {d} frames needs {d} ms; ring holds {d} ms", .{ prepared.prebuffer_frames, prebuffer_ms, prepared.ring_packets });
             return error.Aes67PrebufferExceedsRing;
         }
         const config = Config{
             .channels = @intCast(channels),
             .sample_rate = prepared.sample_rate,
-            .buffer_ms = net.ringPackets,
+            .buffer_ms = prepared.ring_packets,
             .prebuffer_ms = prebuffer_ms,
             .timestamping = @intFromEnum(ptp.timestamping),
             .lock_timeout_ms = ptp.lockTimeoutMs,

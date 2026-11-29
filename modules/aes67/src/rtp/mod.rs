@@ -200,8 +200,8 @@ impl Output {
     }
 }
 /// Absolute PTP packet grid. Slots are delimited by the exact rational media
-/// packet period, so 44.1 kHz (1088.435 us) and 48 kHz (1 ms or 125 us) share
-/// one implementation and never accumulate pacing drift.
+/// packet period, so the 1 ms and 4 ms profiles share one implementation and
+/// never accumulate pacing drift.
 #[derive(Clone, Copy)]
 pub struct Grid {
     timing: PacketTiming,
@@ -230,8 +230,8 @@ impl Grid {
     }
 
     /// Index of the last packet whose deadline is at or before ptp_ns. The
-    /// division is exact: for a fractional 44.1 kHz period the floor of the
-    /// rational deadline is accounted for instead of assuming 1 ms slots.
+    /// division is exact: it uses the rational deadline instead of assuming
+    /// whole-millisecond slots.
     fn last_due(&self, ptp_ns: i128) -> i128 {
         let numerator = i128::from(self.timing.samples_per_packet()) * crate::time::NS_PER_S;
         let rate = i128::from(self.timing.sample_rate());

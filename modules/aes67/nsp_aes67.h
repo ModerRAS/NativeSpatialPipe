@@ -21,14 +21,12 @@ enum { NSP_AES67_STARTED = 1, NSP_AES67_SENDER_EXITED = 2,
     NSP_AES67_STOP_COMPLETE = 3, NSP_AES67_PTP_LOST = 4 };
 /* bit_depth: 0 = L24 (default), 1 = L16. */
 enum { NSP_AES67_L24 = 0, NSP_AES67_L16 = 1 };
-/* PTP topology mode: the sender only follows an external grandmaster, so the
- * only value is slave (0). The retired values (auto, gm, local) are rejected
- * through the reserved configuration bytes. */
+/* PTP role: follower only. 0 is the only accepted value; other values are
+ * rejected through the reserved configuration bytes. */
 enum { NSP_AES67_PTP_MODE_SLAVE = 0 };
-/* Reported role: 0 init, 1 listening, 2 slave. The sender never announces. */
+/* Reported role: 0 init, 1 listening, 2 following a master. */
 enum { NSP_AES67_ROLE_INIT = 0, NSP_AES67_ROLE_LISTENING = 1, NSP_AES67_ROLE_SLAVE = 2 };
-/* Reported source: 0 none, 1 external-gm, 4 holdover (value 4 keeps the
- * numbering of the retired self-gm/local/passive sources). */
+/* Reported source: 0 none, 1 external GM, 4 holdover. */
 enum { NSP_AES67_SOURCE_NONE = 0, NSP_AES67_SOURCE_EXTERNAL_GM = 1,
     NSP_AES67_SOURCE_HOLDOVER = 4 };
 
@@ -41,15 +39,12 @@ typedef struct NspAes67Flow {
 } NspAes67Flow;
 
 /*
- * Extended configuration, 168 bytes (revision 3). The first 128 bytes are
- * ABI-compatible with the original 1 ms / 48 kHz configuration. Revision 2
- * (152 bytes) appended packet time, SAP behavior and encoding; revision 3
- * appended 16 bytes that are now reserved (they held the removed PTP topology,
- * BMCA and grandmaster dataset fields). Callers must set struct_size to
- * sizeof(NspAes67Config) (168). Legacy 128- and 152-byte struct_size values are
- * also accepted: 128 defaults to 48 kHz/L24/1 ms/5004/224.2.127.254 SAP, 152
- * additionally defaults to the 1 ms packet time. Every reserved byte must be
- * zero; a non-zero byte rejects the configuration.
+ * Extended configuration, 168 bytes (revision 3). Callers pass
+ * struct_size = sizeof(NspAes67Config). The 128- and 152-byte prefixes are
+ * accepted for older callers: 128 defaults to 48 kHz / L24 / 1 ms / port 5004
+ * / SAP 224.2.127.254 / PTP follower, 152 additionally defaults to the 1 ms
+ * packet time. Every reserved byte must be zero; a non-zero byte rejects the
+ * configuration.
  */
 typedef struct NspAes67Config {
     uint32_t struct_size, channels, sample_rate, buffer_ms, prebuffer_ms;
@@ -66,10 +61,9 @@ typedef struct NspAes67Config {
     const uint32_t *channel_map;
     uint32_t input_channels;
     uint8_t default_payload_type, default_source_filter;
-    /* Former extension flow mode and ST 2022-7 flag; reserved, must be zero. */
+    /* Reserved; must be zero. */
     uint8_t reserved_flow[2];
-    /* 1000 or 4000 us; 0 selects 1000. Other AES67 packet times, including
-     * 125/250/333/500/2000 us, were removed from this sender. */
+    /* Packet time: 1000 or 4000 us; 0 selects 1000. */
     uint32_t packet_time_us;
     /* SAP repeat interval; 0 selects 30000 ms. */
     uint32_t sap_interval_ms;
@@ -80,15 +74,14 @@ typedef struct NspAes67Config {
     /* 0 = L24, 1 = L16. */
     uint8_t bit_depth;
     uint8_t reserved[7];
-    /* --- revision 3: reserved (former PTP topology/BMCA/GM fields) ---
-     * The sender follows an external grandmaster only; these bytes must be
-     * zero. A non-zero byte rejects the configuration. */
+    /* Revision 3 reserved bytes (PTP topology, BMCA and GM datasets used to
+     * live here). The sender is a follower only, so these bytes must be zero;
+     * a non-zero byte rejects the configuration. */
     uint8_t reserved_v3[16];
 } NspAes67Config;
 typedef struct NspAes67Event { uint32_t kind; int32_t code, detail; } NspAes67Event;
-/* EXTENSION PTP mode/role/source snapshot; the counters struct is ABI
- * size-stable, so the role is reported here and in the end-of-session log
- * line. reason is a NUL-terminated stable tag. */
+/* EXTENSION PTP snapshot. The counters struct stays 80 bytes for ABI
+ * stability, so the role lives here. reason is a NUL-terminated stable tag. */
 typedef struct NspAes67PtpStatus {
     uint32_t mode, role, source, domain;
     uint32_t time_traceable, ptp_timescale;
@@ -102,8 +95,7 @@ typedef struct NspAes67Counters {
     uint32_t locked, timestamping;
     double offset_ns, rate_ppm, fit_rms_ns;
 } NspAes67Counters;
-/* EXTENSION ring health: re-anchors (pacing jumps larger than the ring),
- * queued frames and capacity. Same size-stability reason as above. */
+/* EXTENSION ring health: re-anchors, queued frames and capacity. */
 typedef struct NspAes67RingStats {
     uint64_t resyncs, queued_frames, capacity_frames;
     uint64_t reserved;

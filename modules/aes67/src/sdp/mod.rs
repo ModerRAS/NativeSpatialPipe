@@ -30,30 +30,9 @@ pub fn crc16(bytes: &[u8]) -> u16 {
 }
 
 /// SDP ptime is in milliseconds (AES67-2023 sec 8.2 line 1695; RFC 8866).
-/// 48 kHz-family values are exact (0.125, 1, 4); the 44.1 kHz family reports
-/// the actual packet duration (48/44100 s = 1.088 ms) rounded to two decimals,
-/// so a 1 ms-profile packet is a=ptime:1.09 (AES67-2023 Table 2 line 1532).
+/// The supported packet times are whole milliseconds, so the value is exact.
 pub fn ptime_milliseconds(timing: PacketTiming) -> String {
-    if timing.sample_rate() % 48_000 == 0 {
-        let microseconds = timing.packet_time_us();
-        if microseconds == 333 {
-            // Table 2 line 1521-1527 names 333 1/3 us; 16/48000 s repeats, and
-            // this project's receiver-side SDP parser accepts at most three
-            // fractional digits, so emit 0.333 (short by 0.33 us per packet,
-            // -1 ppm: inside the PTP servo's tolerance).
-            return "0.333".into();
-        }
-        if microseconds % 1_000 == 0 {
-            return format!("{}", microseconds / 1_000);
-        }
-        return format!("{}", f64::from(microseconds) / 1_000.0);
-    }
-    let actual = f64::from(timing.samples_per_packet()) * 1_000.0 / f64::from(timing.sample_rate());
-    let mut text = format!("{actual:.2}");
-    if text.ends_with('0') {
-        text.pop();
-    }
-    text
+    format!("{}", timing.packet_time_us() / 1_000)
 }
 
 /// SDP o= username (RFC 8866 sec 5.2). The field is a single token: printable

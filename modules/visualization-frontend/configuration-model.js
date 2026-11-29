@@ -101,17 +101,14 @@ export function prepare(config,id){
   value.outputBackend??='asio';normalizeSourcePolicy(value);value.aoip??={interfaceIp:'',masterIp:'',mac:'',name:'NSP Native AoIP',prebufferFrames:960,txLatencyUs:4000,framesPerPacket:32};value.aoip.name??='NSP Native AoIP';value.aoip.prebufferFrames??=960;value.aoip.txLatencyUs??=4000;value.aoip.framesPerPacket??=32;
   // The scheduler validates the AES67 block even while another backend is
   // selected, so normalise it in place instead of dropping or recreating it.
+  // Removed switches are dropped on load so an old file cannot reintroduce
+  // settings the backend ignores.
   if(value.aes67&&typeof value.aes67==='object'){value.aes67={...aes67Defaults,...value.aes67};delete value.aes67.framesPerPacket;for(const key of ['flowMode','portPolicy','ringPackets','prebufferFrames','redundant'])delete value.aes67[key];}
   else if(value.outputBackend==='aes67')value.aes67={...aes67Defaults,flows:proposeAes67Flows(layoutFor(value.outputLayout).channels.length)};
   if(value.aes67?.ptp==null&&value.aes67)value.aes67.ptp={domain:value.aes67.ptpDomain,lockTimeoutMs:5000,timestamping:'auto'};
   else if(value.aes67?.ptp&&typeof value.aes67.ptp==='object'&&!Array.isArray(value.aes67.ptp))value.aes67.ptp={domain:0,lockTimeoutMs:5000,timestamping:'auto',...value.aes67.ptp};
-  // The sender is a PTP slave only: topology modes, BMCA priorities and GM
-  // datasets are rejected by the backend, so drop them on load.
+  // PTP is follow-only; drop the retired topology and GM keys on load.
   if(value.aes67?.ptp&&typeof value.aes67.ptp==='object')for(const key of ['mode','priority1','priority2','announceTimeoutMs','gmCapable','gmUtcOffset'])delete value.aes67.ptp[key];
-  // Removed knobs: GM/auto mode, BMCA priorities, extension packing, port
-  // policy, and the latency buffers. Drop them on load so old files cannot
-  // reintroduce settings the backend now ignores.
-  if(value.aes67&&typeof value.aes67==='object')for(const key of ['flowMode','portPolicy','ringPackets','prebufferFrames','redundant'])delete value.aes67[key];
   value.recording??={};value.recording.pcm??=false;value.recording.telemetrySnapshots??=false;value.recording.rawStreamStats??=false;
   if(value.notebookFilterFile&&!value.lsac){
    value.lsac={enabled:true,filterFile:value.notebookFilterFile,virtualBass:value.notebookVirtualBass,loudness:value.outputProcessing?.loudness};

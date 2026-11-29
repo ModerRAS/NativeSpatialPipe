@@ -680,7 +680,7 @@ fn packet_time_and_bit_depth_validation() {
     slow.base.default_dest_ip = IP.octets();
     let config = unsafe { super::config((&slow).cast()) }.unwrap();
     assert_eq!(config.timing.samples_per_packet(), 192);
-    // Removed packet times are rejected at the boundary.
+    // Unsupported packet times are rejected at the boundary.
     for ptime in [125u32, 250, 333, 500, 2_000] {
         let mut removed = auto_config(2, 48_000, ptime, 0);
         removed.base.default_dest_ip = IP.octets();
@@ -716,6 +716,11 @@ fn packet_time_and_bit_depth_validation() {
     reserved.base.default_dest_ip = IP.octets();
     reserved.reserved = [1, 0, 0, 0, 0, 0, 0];
     assert!(unsafe { super::config((&reserved).cast()) }.is_none());
+    // The two trailing bytes of the original layout are reserved as well.
+    let mut trailing = auto_config(2, 48_000, 1_000, 0);
+    trailing.base.default_dest_ip = IP.octets();
+    trailing.base.reserved = [1, 0];
+    assert!(unsafe { super::config((&trailing).cast()) }.is_none());
 }
 
 fn auto_config(channels: u32, rate: u32, ptime: u32, depth: u8) -> ConfigV2 {
@@ -847,8 +852,8 @@ fn explicit_flow_ports_must_be_even() {
             .all(|flow| flow.destination.port() == 5004)
     );
 
-    // Per-flow ports stay honoured after portPolicy was removed; only the
-    // RTP even/odd convention is enforced.
+    // Explicit rows may use another even port; only the RTP even/odd
+    // convention is enforced.
     let divergent = [
         flow_row([239, 1, 0, 1], 5004, 0),
         flow_row([239, 1, 0, 2], 5006, 4),

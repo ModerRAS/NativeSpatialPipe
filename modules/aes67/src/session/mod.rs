@@ -187,9 +187,8 @@ impl Session {
         };
         let run = Arc::new(Run {
             audio: Mutex::new(Audio {
-                // Latency bound: one packet of prebuffer plus two packets of
-                // slack. Above that the ring drops the backlog and re-anchors,
-                // so a fast producer cannot park the stream tens of ms late.
+                // Latency bound: prebuffer plus two packets of slack. Above
+                // that the ring drops the backlog and re-anchors.
                 ring: Ring::with_limits(
                     config.capacity,
                     config.channels,
@@ -241,8 +240,7 @@ impl Session {
             Err(_) => return IO,
         };
         *lock(&self.audio_handle) = Some(Arc::clone(&run));
-        // Never block a caller forever: the worker reports success or failure
-        // within lock_timeout plus one second of scheduling slack.
+        // Bound the startup wait so a stuck worker cannot hang the host.
         let wait = run.config.lock_timeout.min(Duration::from_secs(120)) + Duration::from_secs(1);
         match start_rx.recv_timeout(wait) {
             Ok(Ok(())) => {
@@ -389,8 +387,8 @@ impl Session {
 /// 8 ms at 1 ms ptime but 32 ms at 4 ms, a burst large enough to overflow the
 /// ASIO host buffer. Bounding the burst in real time keeps it constant.
 pub(crate) fn catch_up_slots(slot_period_ns: i128, budget_ns: i128) -> u32 {
-    // At most two packets: a bigger burst pushes latency into the receiver's
-    // jitter buffer, which is the opposite of what this sender promises.
+    // At most two packets at the 2 ms budget; a larger burst only adds
+    // receiver buffering.
     (budget_ns / slot_period_ns.max(1)).clamp(1, 2) as u32
 }
 
@@ -400,14 +398,13 @@ const CATCH_UP_BUDGET_NS: i128 = 2_000_000;
 
 /// Spin budget for the final approach to a packet deadline. Windows rounds a
 /// relative waitable timer up by roughly the system timer tick (~0.5 ms on the
-/// target machines), which is larger than the packet period at small ptimes.
-/// At 333 us and 1 ms the worker therefore spins the whole slot and never arms
-/// the timer; wake lateness falls to sub-millisecond and the remaining tail is
-/// Windows scheduling/DPC, not the timer. A PTP fit update can move the remaining time above
-/// one slot for one iteration; arming the timer there would add another ~0.5 ms
-/// wake-up, so the whole-slot modes skip the timer entirely and busy-wait
-/// through that short window. Longer packet times keep the short spin and let
-/// the timer cover the wait.
+/// target machines), which is larger than the 1 ms packet period. At 1 ms the
+/// worker therefore spins the whole slot and never arms the timer; wake lateness
+/// falls to sub-millisecond and the remaining tail is Windows scheduling/DPC,
+/// not the timer. A PTP fit update can move the remaining time above one slot
+/// for one iteration; arming the timer there would add another ~0.5 ms wake-up,
+/// so the whole-slot mode skips the timer entirely and busy-waits through that
+/// short window. At 4 ms the short spin lets the timer cover the wait.
 pub(crate) fn spin_budget_ns(packet_time_us: u32, slot_period_ns: i128) -> i128 {
     if packet_time_us <= 1_000 {
         slot_period_ns.max(1)
@@ -484,8 +481,7 @@ impl Network {
             .unwrap_or(2000);
         let holdover_ns = i128::from(holdover_ms) * NS_PER_MS;
         let diagnostic = std::env::var("NSP_AES67_PTP_DIAGNOSTICS").as_deref() == Ok("1");
-        // Not tunable at runtime: a hidden switch that lets a deployment put
-        // seconds of stale audio on the wire defeats the latency contract.
+        // Fixed budget: an override could put seconds of stale audio on the wire.
         let max_catch_up = catch_up_slots(run.config.timing.slot_period_ns(), CATCH_UP_BUDGET_NS);
         let pacer = pacer::Pacer::new();
         let slot_period_ns = run.config.timing.slot_period_ns();
@@ -554,8 +550,7 @@ impl Network {
                 log_transition = true;
             }
             if let Some((media, fit)) = clock {
-                // Online master only: the media clock always comes from the
-                // followed grandmaster, never from a local reference epoch.
+                // The media clock always comes from the followed grandmaster.
                 let MediaSource::Ptp(gm) = media;
                 let reference = Reference::Ptp {
                     gm,
@@ -706,15 +701,9 @@ impl Network {
                     std::hint::spin_loop();
                 }
             } else {
-                // No media clock (listening without a lock, or a passive GM with
-                // no winner fit). Explicit slave mode preserves the lock-timeout
-                // exit; auto/gm modes leave the decision to the role machine and
-                // keep running degraded instead of silently claiming a GM.
+                // No media clock yet: wait for a master until the lock deadline.
                 if Instant::now() >= deadline {
                     break Err(Failure::new(LOCK_TIMEOUT));
-                }
-                if Instant::now() >= deadline {
-                    deadline = Instant::now() + run.config.lock_timeout;
                 }
                 pacer.wait(Duration::from_micros(100));
             }
@@ -913,13 +902,9 @@ impl Network {
 }
 
 
-/// Stable per-configuration session id for the SDP origin line. Using a
-/// launch timestamp makes the daemon's auto_sinks_update see a brand new
-/// session on every restart; hashing the transport configuration keeps o=
-/// stable while the stream shape is unchanged (audit 2026-11-23, item 2).
-/// FNV-1a over the rendered descriptions. The SDP o= version must change when
-/// the advertised content changes and stay stable when it does not, so a
-/// restart no longer looks like a new session.
+/// FNV-1a over the rendered descriptions. The SDP o= version changes when the
+/// advertised content changes and stays stable when it does not, so a restart
+/// does not look like a new session.
 fn content_version(descriptions: &[String]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for text in descriptions {
@@ -931,6 +916,9 @@ fn content_version(descriptions: &[String]) -> u64 {
     if hash == 0 { 1 } else { hash }
 }
 
+/// Stable per-configuration session id for the SDP origin line. Hashing the
+/// transport configuration keeps o= stable while the stream shape is
+/// unchanged (audit 2026-11-23, item 2).
 fn stable_session_id(config: &Config) -> u64 {
     let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
     let mut feed = |bytes: &[u8]| {
@@ -1191,7 +1179,7 @@ mod tests {
         assert_eq!(catch_up_slots(1_000_000, 2_000_000), 2);
         // At 4 ms ptime the same budget is a single slot, not a 32 ms burst.
         assert_eq!(catch_up_slots(4_000_000, 2_000_000), 1);
-        // At 125 us it allows sixteen slots, still 2 ms of audio.
+        // Any slot shorter than 1 ms still yields at most two slots.
         assert_eq!(catch_up_slots(125_000, 2_000_000), 2);
         // Hostile or degenerate periods stay bounded.
         assert_eq!(catch_up_slots(1, 20_000_000), 2);
@@ -1200,13 +1188,11 @@ mod tests {
     }
 
     #[test]
-    fn short_packet_times_spin_the_whole_slot() {
-        // The relative waitable timer wakes ~0.5 ms late on Windows, so the
-        // 333 us and 1 ms modes spin the whole slot instead of arming it.
-        assert_eq!(spin_budget_ns(333, 333_333), 333_333);
+    fn one_and_four_ms_packet_times_spin_the_whole_slot() {
+        // The relative waitable timer wakes ~0.5 ms late on Windows, so 1 ms
+        // spins the whole slot instead of arming it.
         assert_eq!(spin_budget_ns(1_000, 1_000_000), 1_000_000);
         // Longer packet times keep the timer wait and the short spin.
-        assert_eq!(spin_budget_ns(2_000, 2_000_000), 250_000);
         assert_eq!(spin_budget_ns(4_000, 4_000_000), 500_000);
         assert_eq!(spin_budget_ns(4_000, 8_000_000), 500_000);
     }

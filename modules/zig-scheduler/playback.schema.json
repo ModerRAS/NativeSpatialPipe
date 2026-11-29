@@ -542,13 +542,12 @@
           "type": "integer",
           "enum": [1000, 4000],
           "default": 1000,
-          "description": "Packet time in microseconds: the 1 ms media profile (48 samples) or the optional 4 ms row (192 samples), AES67-2023 Table 2. 125/250/333/500/2000 us were removed: no verified receiver and extra unit conversions."
+          "description": "Packet time in microseconds: the 1 ms media profile (48 samples) or the optional 4 ms row (192 samples at 48 kHz), AES67-2023 Table 2."
         },
         "codec": {
           "enum": ["L16", "L24"],
           "description": "Linear PCM encoding. Omitted selects L24, the production encoding; L16 stays selectable. 16-bit is 2 bytes/sample, 24-bit 3 bytes/sample, both big-endian per RFC 3551/RFC 3190."
         },
-
         "basePort": {
           "type": "integer",
           "minimum": 1024,
@@ -577,7 +576,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 768,
-          "description": "LEGACY fixed samples-per-packet. Omitted derives the AES67 Table 2 count from sampleRate/ptimeUs; when present it must match that count (48 at 48k/1ms, 48 at 44.1k/1ms, 96 at 96k/1ms, 16 at 48k/333us, ...)."
+          "description": "LEGACY fixed samples-per-packet. Omitted derives the count from sampleRate/ptimeUs; when present it must match it (48 at 1 ms, 192 at 4 ms)."
         },
         "payloadType": {
           "type": "integer",
@@ -600,11 +599,11 @@
         "ptp": {
           "type": ["object", "null"],
           "additionalProperties": false,
+          "description": "The sender follows an external grandmaster only; there is no topology mode, BMCA or local fallback.",
           "properties": {
             "domain": { "type": "integer", "minimum": 0, "maximum": 127, "default": 0 },
             "lockTimeoutMs": { "type": "integer", "minimum": 100, "maximum": 120000, "default": 5000 },
-            "timestamping": { "enum": ["auto", "software", "hardware"], "default": "auto" },
-            "description": "The sender follows an external grandmaster only; there is no topology mode, BMCA or local fallback."
+            "timestamping": { "enum": ["auto", "software", "hardware"], "default": "auto" }
           }
         },
         "ptpGmid": {
@@ -624,20 +623,20 @@
           "minimum": 8,
           "maximum": 1024,
           "default": 30,
-          "description": "Deprecated and ignored: the sender now fixes the ring at 30 ms (a 2-packet high-water mark re-anchors, so latency never accumulates). Accepted so older playback.json files still load."
+          "description": "Deprecated and ignored: the scheduler always uses a 30 ms ring (the backlog high-water mark re-anchors, so latency never accumulates). The web editor drops the key on load."
         },
         "prebufferFrames": {
           "type": "integer",
           "minimum": 48,
           "maximum": 48000,
           "default": 48,
-          "description": "Deprecated and ignored: the sender now fixes the prebuffer at one packet (48 frames at 1 ms, 192 at 4 ms). It only gates silence versus real audio, so it adds no latency."
+          "description": "Deprecated and ignored: the scheduler always uses one packet of prebuffer (48 frames at 1 ms, 192 at 4 ms). The prebuffer only gates silence versus real audio, so it adds no latency. The web editor drops the key on load."
         },
         "flows": {
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
-          "description": "Optional explicit flows. When omitted, groupBase derives the plan: flow k = base + k group on port 5004 for multicast, or base + 2k ports on one unicast destination (flow k = base + k). When present, 1-8 flows carry contiguous channelOffset covering the layout exactly; one unique destination per flow (two multicast flows may never share a group). standard keeps 1-8 channels per flow (16ch = 2 x 8ch; the current product maximum is 16 channels); extension packs each flow to the 1440-byte payload limit and may use a single 16ch flow as an EXTENSION. Every flow uses the standard RTP port 5004 in strict policy; ST 2022-7 redundant legs use 5006. Legacy per-flow ports 5010/5012 are rejected and must migrate to 5004 + unique groups.",
+          "description": "Optional explicit flows. When omitted, groupBase derives the plan: for multicast, flow k uses group base + k on port 5004; for unicast, flow k uses base + 2k on the single destination. When present, 1-8 flows must carry contiguous channelOffset covering the layout exactly, with one unique destination per flow (two multicast flows may never share a group). Each flow carries 1-8 channels (16ch = 2 x 8ch; 16 is the product maximum), and the 1440-byte payload budget can lower that. Per-flow ports must be even and in 1024-65534; legacy 5010/5012 are rejected and must migrate to 5004 with unique groups.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -645,8 +644,8 @@
             "properties": {
               "destIp": {"type": "string", "description": "Explicit IPv4 unicast destination or class-D multicast group (224/4) of this flow. Required per flow: the sender rejects a flow without it; the web save path materializes the documented base+index allocation into the file before validation, so a saved config always shows every per-flow address."},
               "ttl": {"type": "integer", "minimum": 1, "maximum": 255, "default": 0, "description": "Per-flow multicast TTL override (0 = inherit the session-level ttl; ignored for unicast). The save path materializes the inherited value into each multicast flow so the saved file is self-describing."},
-              "port": {"type": "integer", "minimum": 0, "maximum": 65535, "default": 5004, "description": "UDP port of this flow. Strict policy requires the standard 5004 (unique multicast group per flow distinguishes streams); 0 selects the session basePort and the web save path materializes it. Legacy per-flow ports 5010/5012 are rejected."},
-              "channels": {"type": "integer", "minimum": 1, "maximum": 16, "description": "Wire channels in this flow. AES67 media profile is 1-8 (sec 7.3 line 1556-1558) and flowMode=standard rejects more than 8; flowMode=extension may use 9-16 channels when samples x bytes x channels <= 1440 B (EXTENSION, not AES67 conformance). 16ch layouts split as 2 x 8ch in standard mode."},
+              "port": {"type": "integer", "minimum": 0, "maximum": 65535, "default": 5004, "description": "UDP port of this flow. 0 selects the session basePort and the web save path materializes it. Multicast flows normally share basePort and differ by group; explicit rows may name another even port. FLP01 ports 5010/5012 should migrate to 5004 with unique groups."},
+              "channels": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Wire channels in this flow. AES67 media profile is 1-8 (sec 7.3 line 1556-1558); the 1440-byte payload budget can lower that. 16-channel layouts split as 2 x 8ch."},
               "channelOffset": {"type": "integer", "minimum": 0, "maximum": 15, "description": "First wire channel of this flow in the session-wide interleaved input (flow0=0, flow1=8 for 16ch)."},
               "payloadType": {"type": "integer", "minimum": 96, "maximum": 127, "description": "Omitted inherits the session-level payloadType."},
               "ssrc": {"type": "integer", "minimum": 0, "maximum": 4294967295, "default": 0, "description": "0 derives a unique per-flow SSRC from the base default."},

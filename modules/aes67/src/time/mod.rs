@@ -2,11 +2,10 @@
 //! AES67 packet-time grid.
 //!
 //! The grid is anchored to the PTP epoch in *media samples*, not in wall-clock
-//! milliseconds: a "1 millisecond" packet carries 48 samples at both 48 kHz and
-//! 44.1 kHz (AES67-2023 sec 7.2.1, draft line 1473-1476), so the 44.1 kHz packet
-//! interval is 48/44100 s (about 1088.4 us, 918.75 packets/s). RTP timestamps
-//! therefore advance by exactly samples-per-packet on every packet, while the
-//! pacing deadline is computed with exact rational arithmetic and never drifts.
+//! milliseconds: a "1 millisecond" packet carries 48 samples at 48 kHz
+//! (AES67-2023 sec 7.2.1, draft line 1473-1476). RTP timestamps therefore
+//! advance by exactly samples-per-packet on every packet, while the pacing
+//! deadline is computed with exact rational arithmetic and never drifts.
 use std::{
     collections::VecDeque,
     io,
@@ -23,13 +22,12 @@ pub const MAX_RTP_PAYLOAD: usize = 1440;
 
 /// Sampling rates this sender implements: only the AES67 mandatory 48 kHz
 /// (AES67-2023 sec 7.1 line 1416). The renderer path does not resample, so
-/// every other rate would be accepted and then rejected at configure time.
+/// the scheduler rejects every other rate.
 pub const SUPPORTED_SAMPLE_RATES: [u32; 1] = [48_000];
 
 /// Packet times offered by this sender, in microseconds: the mandated 1 ms
 /// media profile and the optional 4 ms row (AES67-2023 Table 2, lines
-/// 1532-1545). 125/250/333/500/2000 us were removed: they had no verified
-/// receiver and only added unit conversions.
+/// 1532-1545).
 pub const SUPPORTED_PACKET_TIMES_US: [u32; 2] = [1_000, 4_000];
 
 /// Samples per packet at 48 kHz: 48 at 1 ms, 192 at 4 ms (AES67-2023 Table 2,
@@ -42,8 +40,8 @@ fn base_samples(packet_time_us: u32) -> Option<u32> {
     }
 }
 
-/// Required "1 millisecond" packet: 48 samples at 48 kHz or 44.1 kHz and
-/// 96 samples at 96 kHz (AES67-2023 sec 7.2.1, lines 1473-1476).
+/// Required "1 millisecond" packet: 48 samples at 48 kHz (AES67-2023 sec
+/// 7.2.1, lines 1473-1476).
 pub const AES67_1MS_SAMPLES: u32 = 48;
 
 /// The sampling-rate family base. Only the 48 kHz family is implemented.
@@ -55,8 +53,8 @@ fn family_base(rate: u32) -> Option<u32> {
 ///
 /// samples_per_packet is the sample count named by AES67 Table 2 for this
 /// (rate, packet-time) pair; slot_at/deadline convert between PTP epoch
-/// nanoseconds and the packet index using i128 rational arithmetic, so a
-/// 44.1 kHz stream's 1088.435 us interval never accumulates rounding error.
+/// nanoseconds and the packet index using i128 rational arithmetic, so the
+/// exact rational interval never accumulates rounding error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PacketTiming {
     sample_rate: u32,
@@ -66,10 +64,8 @@ pub struct PacketTiming {
 
 impl PacketTiming {
     /// Validates a (sampling rate, packet time) pair and returns its exact
-    /// sample count from AES67-2023 Table 2: 48 at 48 kHz / 1 ms and 48 at
-    /// 44.1 kHz / 1 ms (line 1532), 6 at 125 us (lines 1492-1498), 16 at
-    /// 333 us (lines 1521-1527), 192 at 4 ms (lines 1538-1545). Higher family
-    /// rates scale the 1FS count (96 kHz 1 ms = 96 samples, line 1474-1476).
+    /// sample count from AES67-2023 Table 2: 48 at 48 kHz / 1 ms and 192 at
+    /// 4 ms (lines 1532-1545).
     pub fn new(sample_rate: u32, packet_time_us: u32) -> Option<Self> {
         if !SUPPORTED_SAMPLE_RATES.contains(&sample_rate)
             || !SUPPORTED_PACKET_TIMES_US.contains(&packet_time_us)
@@ -77,8 +73,6 @@ impl PacketTiming {
             return None;
         }
         let base = family_base(sample_rate)?;
-        // Sample count scales from the 1FS count of the same family: 16 at
-        // 48 kHz / 333 us (Table 2 line 1521-1525) is 64 at 192 kHz.
         let samples_per_packet = base_samples(packet_time_us)? * (sample_rate / base);
         if samples_per_packet == 0 || samples_per_packet as usize * 3 > MAX_RTP_PAYLOAD {
             return None;
@@ -132,7 +126,7 @@ impl PacketTiming {
         i128::from(self.samples_per_packet) * NS_PER_S / i128::from(self.sample_rate)
     }
 
-    /// Actual packet interval in microseconds (44.1 kHz 1 ms is ~1088.4 us).
+    /// Actual packet interval in microseconds.
     pub fn actual_packet_time_us(self) -> f64 {
         f64::from(self.samples_per_packet) * 1_000_000.0 / f64::from(self.sample_rate)
     }

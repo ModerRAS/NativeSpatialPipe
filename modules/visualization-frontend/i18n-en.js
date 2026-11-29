@@ -1158,4 +1158,7 @@ AES67 默认使用固定源流。=AES67 defaults to a fixed source stream.
 媒体配置的基线=the media-profile baseline
 只适合网络抖动大或接收端缓冲充足的场景=suitable only with high network jitter or deep receiver buffers
 每流通道数会减少=the per-flow channel count drops
+48 kHz（AES67 必选，唯一速率）=48 kHz (required by AES67)
+AES67 强制 48 kHz；渲染器不重采样，其他速率会被后端拒绝。=AES67 requires 48 kHz; the renderer does not resample, so other rates are rejected.
+1 ms 是 AES67 媒体配置的基线；4 ms 只适合网络抖动大或接收端缓冲充足的场景（每流通道数会减少）。=1 ms is the AES67 media-profile baseline; 4 ms is for receivers that need a larger packet, at a lower channel count per flow.
 `.trim().split('\n').map(line=>{const at=line.indexOf('=');return [line.slice(0,at).trim(),line.slice(at+1).trim()];})));

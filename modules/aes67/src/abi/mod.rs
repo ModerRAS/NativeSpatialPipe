@@ -45,9 +45,7 @@ pub struct FlowV1 {
     pub reserved: [u8; 2],
 }
 
-/// Original 128-byte configuration. The trailing two bytes are reserved and
-/// must be zero; they previously selected an extension flow mode and ST 2022-7
-/// redundancy, both removed from this sender.
+/// Original 128-byte configuration. The trailing two bytes are reserved.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ConfigV1 {
@@ -94,9 +92,8 @@ pub struct ConfigV2 {
     pub base: ConfigV1,
     pub packet_time_us: u32,
     pub sap_interval_ms: u32,
-    /// Explicit samples per packet. Zero derives the AES67 Table 2 count from
-    /// (sample rate, packet time); nonzero must agree with it (this makes the
-    /// 333 us / 16-sample row and short packet times exact rather than float).
+    /// Explicit samples per packet. Zero derives the count from
+    /// (sample rate, packet time); nonzero must agree with it.
     pub frames_per_packet: u32,
     /// SAP announcement group; all zero selects RFC 2974's 224.2.127.254.
     pub sap_address: [u8; 4],
@@ -112,9 +109,8 @@ impl ConfigV2 {
     }
 }
 
-/// Third configuration revision (168 bytes). The bytes that used to carry PTP
-/// topology modes, BMCA priorities and GM datasets are reserved and must be
-/// zero: the sender follows an external grandmaster and never announces.
+/// Third configuration revision (168 bytes). The 16 appended bytes are
+/// reserved: the sender follows an external grandmaster and never announces.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ConfigV3 {
@@ -255,7 +251,10 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
     ) = match revision {
         Revision::V3 => {
             let v3 = unsafe { &*raw.cast::<ConfigV3>() };
-            if v3.reserved != [0; 16] || v3.base.reserved != [0; 7] {
+            if v3.reserved != [0; 16]
+                || v3.base.reserved != [0; 7]
+                || v3.base.base.reserved != [0; 2]
+            {
                 return None;
             }
             (
@@ -269,7 +268,7 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
         }
         Revision::V2 => {
             let v2 = unsafe { &*raw.cast::<ConfigV2>() };
-            if v2.reserved != [0; 7] {
+            if v2.reserved != [0; 7] || v2.base.reserved != [0; 2] {
                 return None;
             }
             (
@@ -281,17 +280,14 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
                 v2.bit_depth,
             )
         }
-        Revision::V1 => (unsafe { &*raw }, 0, 0, 0, DEFAULT_SAP_ADDRESS, 0),
-    };
-    // The 168-byte revision used to carry PTP topology fields. They are
-    // reserved now: a non-zero byte means an old caller that still expects
-    // GM/auto/local behavior, which this sender no longer provides.
-    if let Revision::V3 = revision {
-        let v3 = unsafe { &*raw.cast::<ConfigV3>() };
-        if v3.reserved != [0; 16] {
-            return None;
+        Revision::V1 => {
+            let v1 = unsafe { &*raw };
+            if v1.reserved != [0; 2] {
+                return None;
+            }
+            (v1, 0, 0, 0, DEFAULT_SAP_ADDRESS, 0)
         }
-    }
+    };
 
     let channels = base.channels as usize;
     let inputs = fallback(base.input_channels, base.channels) as usize;
