@@ -72,7 +72,12 @@ test "AES67 schema block matches the disabled-by-default transport contract" {
     // flows are optional now: auto/single derive them from groupBase.
     try std.testing.expect(!containsString(field(aes67, "required"), "flows"));
     const properties = field(aes67, "properties");
-    try std.testing.expectEqual(@as(i64, 48_000), field(field(properties, "sampleRate"), "default").integer);
+    // Fixed or auto-generated transport parameters are not configuration:
+    // the schema must not accept them at all.
+    try std.testing.expect(field(properties, "sampleRate") == .null);
+    try std.testing.expect(field(properties, "ttl") == .null);
+    try std.testing.expect(field(properties, "ssrc") == .null);
+    try std.testing.expect(field(properties, "ptpGmid") == .null);
     try std.testing.expectEqual(@as(i64, 1_000), field(field(properties, "ptimeUs"), "default").integer);
     try std.testing.expect(field(properties, "destIp") == .null);
     try std.testing.expect(field(properties, "port") == .null);
@@ -85,12 +90,12 @@ test "AES67 schema block matches the disabled-by-default transport contract" {
     try std.testing.expectEqual(@as(i64, cfg.default_payload_type), field(field(properties, "payloadType"), "default").integer);
     try std.testing.expectEqual(@as(i64, 96), field(field(properties, "payloadType"), "minimum").integer);
     try std.testing.expectEqual(@as(i64, 127), field(field(properties, "payloadType"), "maximum").integer);
-    // The PTP block carries only the domain, the lock deadline and the
-    // timestamping preference: the sender is a slave and never runs BMCA.
+    // The PTP block carries only the domain and the lock deadline: the sender
+    // is a slave, never runs BMCA and always uses software timestamping.
     const ptpProperties = field(field(properties, "ptp"), "properties");
     try std.testing.expect(field(ptpProperties, "domain") != .null);
     try std.testing.expect(field(ptpProperties, "lockTimeoutMs") != .null);
-    try std.testing.expect(field(ptpProperties, "timestamping") != .null);
+    try std.testing.expect(field(ptpProperties, "timestamping") == .null);
     try std.testing.expect(field(ptpProperties, "mode") == .null);
     try std.testing.expect(field(ptpProperties, "priority1") == .null);
     try std.testing.expect(field(ptpProperties, "priority2") == .null);
@@ -204,8 +209,9 @@ test "flows sub-schema persists a full per-flow destination tuple with Plan A de
     const source = field(properties, "srcInterfaceIp");
     try std.testing.expectEqualStrings("string", field(source, "type").string);
     try std.testing.expectEqualStrings("", field(source, "default").string);
-    // TTL stays an inherit-by-default per-flow override.
-    try std.testing.expectEqual(@as(i64, 0), field(field(properties, "ttl"), "default").integer);
+    // TTL and SSRC are fixed/auto-generated, so no per-flow override exists.
+    try std.testing.expect(field(properties, "ttl") == .null);
+    try std.testing.expect(field(properties, "ssrc") == .null);
     // The flows contract documents the auto-derived plan, the 8-channel
     // media-profile cap and the standard shared 5004 port.
     const description = field(flows, "description");

@@ -148,9 +148,9 @@ fn getConfig(ctx: Context, id: []const u8, stream: std.net.Stream) !void {
 /// base + k for multicast (allocateFlowGroup, one group per stream) or reuses
 /// the same host for unicast. Missing ports default to the AES67 5004 for
 /// multicast (Plan A) and to a unique even-port continuation for unicast
-/// (flow-0 port + 2k, matching the RTP/RTCP pair convention). Multicast TTL
-/// freezes to the session TTL and the egress interface inherits the session
-/// srcInterfaceIp. The materialized values are written into the saved
+/// (flow-0 port + 2k, matching the RTP/RTCP pair convention). The egress
+/// interface inherits the session srcInterfaceIp. The materialized values are
+/// written into the saved
 /// document, so every per-flow address is explicit and visible in the config
 /// file and in the UI readback. The sender itself never derives a
 /// destination: prepare() still rejects any flow without an explicit destIp,
@@ -173,8 +173,6 @@ fn materializeAes67Flows(config: *u.Value, arena: std.mem.Allocator) !void {
     if (session_port == 0 or session_port > 65535) return error.InvalidAes67Port;
     const base_port = (try fieldNumber(&flows_entry.array.items[0].object, "port")) orelse session_port;
     if (base_port == 0 or base_port > 65535) return error.InvalidAes67Port;
-    const session_ttl = (try fieldNumber(&aes67_entry.object, "ttl")) orelse cfg.default_ttl;
-    if (session_ttl == 0 or session_ttl > 255) return error.InvalidAes67Ttl;
     const session_source = (try fieldString(&aes67_entry.object, "srcInterfaceIp")) orelse "";
     for (flows_entry.array.items, 0..) |*flow, index| {
         if (flow.* != .object) return error.InvalidAes67Flows;
@@ -195,7 +193,7 @@ fn materializeAes67Flows(config: *u.Value, arena: std.mem.Allocator) !void {
         if (try fieldNumber(map, "port")) |port| {
             if (port > 65535) return error.InvalidAes67Port;
             // 0 selects the session base port (schema contract); materialize it
-            // so the saved file is self-describing, matching destIp/ttl handling.
+            // so the saved file is self-describing, matching destIp handling.
             if (port == 0) try map.put("port", .{ .integer = @intCast(base_port) });
         } else {
             // Multicast shares the AES67 default port (Plan A); unicast needs a
@@ -203,10 +201,6 @@ fn materializeAes67Flows(config: *u.Value, arena: std.mem.Allocator) !void {
             const port_value: u64 = if (multicast) session_port else base_port + 2 * index;
             if (port_value == 0 or port_value > 65535) return error.InvalidAes67Port;
             try map.put("port", .{ .integer = @intCast(port_value) });
-        }
-        if (multicast) {
-            const has_ttl = if (try fieldNumber(map, "ttl")) |ttl| ttl != 0 else false;
-            if (!has_ttl) try map.put("ttl", .{ .integer = @intCast(session_ttl) });
         }
         const has_source = if (try fieldString(map, "srcInterfaceIp")) |text| text.len != 0 else false;
         if (!has_source and session_source.len != 0) {

@@ -13,11 +13,8 @@
   "driver": "",
   "aes67": {
     "payloadType": 96,
-    "ssrc": 0,
     "srcInterfaceIp": "192.0.2.63",
-    "ptpGmid": "",
     "ptpDomain": 0,
-    "ttl": 32,
     "sourceFilter": true,
     "flows": [
       {
@@ -26,8 +23,6 @@
         "channels": 8,
         "channelOffset": 0,
         "payloadType": 96,
-        "ssrc": 0,
-        "ttl": 32,
         "srcInterfaceIp": "192.0.2.63"
       },
       {
@@ -36,8 +31,6 @@
         "channels": 8,
         "channelOffset": 8,
         "payloadType": 96,
-        "ssrc": 0,
-        "ttl": 32,
         "srcInterfaceIp": "192.0.2.63"
       }
     ],

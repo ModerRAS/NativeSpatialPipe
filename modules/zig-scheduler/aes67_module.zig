@@ -111,6 +111,8 @@ pub const Diagnostics = struct {
     counters: ?Counters,
     ptp: ?PtpStatus,
 };
+/// modules/aes67 abi::Timestamping::Software.
+const abi_timestamping_software: u32 = 1;
 const started_event = 1;
 const sender_exited_event = 2;
 const stop_complete_event = 3;
@@ -194,9 +196,11 @@ pub const Session = struct {
                 .dest_ip = flow.dest_ip,
                 .src_interface_ip = flow.source_ip orelse unspecified_ip,
                 .port = flow.port,
-                .ttl = flow.ttl,
+                // Fixed transport parameters: TTL never varies and SSRC 0
+                // tells the module to pick a random per-session base.
+                .ttl = settings.fixed_ttl,
                 .channels = @intCast(flow.channels),
-                .ssrc = flow.ssrc,
+                .ssrc = 0,
                 .channel_offset = flow.channel_offset,
                 .payload_type = flow.payload_type,
                 .source_filter = @intFromBool(net.sourceFilter and flow.multicast),
@@ -239,14 +243,16 @@ pub const Session = struct {
             .sample_rate = prepared.sample_rate,
             .buffer_ms = prepared.ring_ms,
             .prebuffer_ms = prebuffer_ms,
-            .timestamping = @intFromEnum(ptp.timestamping),
+            // abi::Timestamping::Software; the sender never runs hardware
+            // timestamping and the preference is not configurable.
+            .timestamping = abi_timestamping_software,
             .lock_timeout_ms = ptp.lockTimeoutMs,
             .ptp_domain = ptp.domain,
             .ptp_interface_ip = prepared.src_interface_ip orelse prepared.flows[0].source_ip orelse unspecified_ip,
-            .default_ttl = net.ttl,
+            .default_ttl = settings.fixed_ttl,
             .default_port = prepared.port,
             .default_src_interface_ip = prepared.src_interface_ip orelse unspecified_ip,
-            .ssrc_base = net.ssrc,
+            .ssrc_base = 0,
             .flow_count = prepared.flow_count,
             .flows = &flows,
             .channel_labels = &labels,

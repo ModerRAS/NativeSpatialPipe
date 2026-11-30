@@ -21,7 +21,7 @@ AES67 requires 48 kHz and the 1 ms packet profile; this sender also offers the o
 
 ## Configuration
 
-Select AES67 in the playback configuration panel or set `outputBackend` to `"aes67"`. `sourcePolicy` selects the source: `"fixed"` uses `sourceStream`, `"unified"` uses the unified ROAR pipeline. Both sample-rate fields must be 48000; the renderer feeds 48 kHz PCM and does not resample, so the scheduler rejects any other AES67 rate.
+Select AES67 in the playback configuration panel or set `outputBackend` to `"aes67"`. `sourcePolicy` selects the source: `"fixed"` uses `sourceStream`, `"unified"` uses the unified ROAR pipeline. The AES67 media rate is fixed at 48 kHz: the renderer feeds 48 kHz PCM and does not resample, so the scheduler rejects any other AES67 rate.
 
     {
       "outputBackend": "aes67",
@@ -30,15 +30,12 @@ Select AES67 in the playback configuration panel or set `outputBackend` to `"aes
       "sampleRate": 48000,
       "aes67": {
         "name": "NSP-Studio",
-        "sampleRate": 48000,
         "ptimeUs": 1000,
         "codec": "L24",
         "groupBase": "239.69.0.1",
         "payloadType": 96,
-        "ssrc": 0,
         "srcInterfaceIp": "192.0.2.1",
-        "ptp": {"domain": 0, "lockTimeoutMs": 5000, "timestamping": "auto"},
-        "ttl": 32,
+        "ptp": {"domain": 0, "lockTimeoutMs": 5000},
         "sourceFilter": true,
         "sapAddress": "",
         "sapIntervalMs": 30000
@@ -47,19 +44,18 @@ Select AES67 in the playback configuration panel or set `outputBackend` to `"aes
 
 The playback schema and the 12-channel and 16-channel examples under `modules/zig-scheduler` show every setting.
 
-The web settings page separates deployment decisions from tuning. The basic panel keeps the device name, the source-interface binding and the start multicast group (flow 1 destination and port). The collapsible advanced panel holds sample rate, packet time, payload type, TTL, base SSRC, SAP group/interval, the PTP block and a per-flow editor (destination, port, payload type, SSRC, TTL). Changing the packet time re-plans flow widths and keeps explicit per-flow overrides. A save that fails validation opens the advanced section and focuses the first invalid field.
+The web settings page separates deployment decisions from tuning. The basic panel keeps the device name, the source-interface binding and the start multicast group (flow 1 destination and port). The collapsible advanced panel holds packet time, payload type, SAP group/interval, the PTP block and a per-flow editor (destination, port, payload type). The protocol-fixed parameters (48 kHz, L24 default, multicast TTL 32, automatic SSRC, software timestamping) are shown as a read-only note and are not configurable. Changing the packet time re-plans flow widths and keeps explicit per-flow overrides. A save that fails validation opens the advanced section and focuses the first invalid field.
 
 Fields:
 
 - `name`: optional device/session name (printable ASCII, trimmed length at most 63). Omitted or blank derives `NSP-<COMPUTERNAME>` when the session opens. The name appears in the SDP `o=` username, `s=` and `i=` lines; spaces survive in `s=`/`i=` and fold to `-` in the `o=` token. CR/LF and other control characters are rejected.
-- `sampleRate`: 48000 only. The renderer feeds 48 kHz and does not resample; any other rate is rejected at configure time.
 - `ptimeUs`: 1000 or 4000. Default 1000. At 48 kHz that is 48 or 192 samples per packet. 4 ms is for sinks that cannot hold a 1 ms packet.
 - `codec`: `"L16"` (2 bytes/sample) or `"L24"` (3 bytes/sample), both big-endian. Omitted selects L24.
 - `flows`: each flow carries 1-8 channels (AES67 media profile). The 1440-byte RTP budget can lower that: at 4 ms, L24 fits only two channels per flow, so a 16-channel layout becomes eight flows.
 - `groupBase` or explicit `flows`: derived multicast flows all use the base port and differ by group (flow k = base + k). Explicit file/ABI rows may name another even port for migration or lab use; the web editor keeps them on the base port. Unicast flows keep one destination and walk the port by two (base + 2k), because the odd neighbour is RTCP.
-- `ssrc`: 0 selects a random per-session base; flow k uses base + k unless a row sets its own.
 - `sapAddress`: empty selects RFC 2974 global scope 224.2.127.254:9875. `sapIntervalMs` is 1000-300000, default 30000.
-- `ptpGmid`: leave empty. The advertised grandmaster identity comes from the locked master; old files with a value must clear it before saving.
+
+Protocol-fixed values are not part of the configuration surface: 48 kHz media rate, multicast TTL 32, SSRC selected automatically (random per-session base + flow index) and software timestamping. The advertised grandmaster identity and the `a=ts-refclk` value always come from the locked PTP source.
 
 ### Latency
 
@@ -69,7 +65,7 @@ The host delivers PCM in 480-frame (10 ms) blocks. That block is not an extra qu
 
 ### Compatibility
 
-This AES67 configuration has no released schema to preserve. The parser is strict and rejects keys that are not listed above, including the removed `flowMode`, `portPolicy`, `redundant`, `ringPackets`, `prebufferFrames`, `framesPerPacket`, top-level `destIp`/`port`, and the PTP GM keys (`mode`, `priority1`, `priority2`, `announceTimeoutMs`, `gmCapable`, `gmUtcOffset`). Regenerate the AES67 block with the current editor instead of carrying an earlier draft forward.
+This AES67 configuration has no released schema to preserve. The parser is strict and rejects keys that are not listed above, including the removed `flowMode`, `portPolicy`, `redundant`, `ringPackets`, `prebufferFrames`, `framesPerPacket`, top-level `destIp`/`port`, the PTP GM keys (`mode`, `priority1`, `priority2`, `announceTimeoutMs`, `gmCapable`, `gmUtcOffset`), and the former protocol knobs `sampleRate`, `ttl`, `ssrc`, `ptpGmid` and `ptp.timestamping` (plus per-flow `ttl`/`ssrc`). Regenerate the AES67 block with the current editor instead of carrying an earlier draft forward.
 
 The old `aes67-diagnostics.json` and `aes67-sdp.txt` files are not written. Use the end-of-session log lines and the SDP carried by SAP.
 
@@ -79,9 +75,8 @@ The previous FLP01 sender carried 8ch flows on ports 5010/5012. AES67 uses one s
 
 1. Keep the existing groups (for example 239.69.16.150 and 239.69.16.151).
 2. Set both flow ports to 5004 and remove the 5010/5012 entries. The sender accepts any even per-flow port, but 5004 with unique groups is the AES67 convention the web editor enforces.
-3. Keep the per-flow SSRC pair unique, or leave 0 for the random base + index.
-4. Recreate the N150 sinks from the SDP carried by the SAP announcement. The sender does not write an SDP file.
-5. Verify with RTP captures that both flows use 5004 and different group addresses, and that `/api/sink/status/N` shows receiving with no payload-type errors.
+3. Recreate the N150 sinks from the SDP carried by the SAP announcement. The sender does not write an SDP file.
+4. Verify with RTP captures that both flows use 5004 and different group addresses, and that `/api/sink/status/N` shows receiving with no payload-type errors.
 
 ## PTP behavior
 
@@ -91,7 +86,8 @@ The sender is a **PTP follower only**. AES67 permits a slave-only sender; ST 211
 | --- | --- | --- | --- |
 | `aes67.ptp.domain` | 0-127 | 0 | PTP domain to follow (AES67 Annex A Table A.1 default 0). |
 | `aes67.ptp.lockTimeoutMs` | 100-120000 ms | 5000 ms | Startup/lock deadline. The session fails if no master locks within it. |
-| `aes67.ptp.timestamping` | auto, software, hardware | auto | No PHC is integrated: software timestamps come from QPC at the socket boundaries, and explicit hardware reports `TIMESTAMP_UNAVAILABLE`. |
+
+Timestamping is always software: QPC at the socket boundaries. No PHC is integrated and hardware timestamping is not offered; a configuration that requests it is rejected.
 
 The follower keeps the current grandmaster while its announces arrive. A different grandmaster is followed only after three consecutive announces of its own; the current master is released after max(6 s, five of its advertised announce intervals) without an announce, or when the clock fit goes stale.
 

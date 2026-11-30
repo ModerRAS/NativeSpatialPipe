@@ -520,23 +520,10 @@
           "pattern": "^[\\x20-\\x7E]*$",
           "description": "Optional device/session name advertised in SDP and in receiver device lists. Omitted or empty selects NSP-<COMPUTERNAME> at runtime; the trimmed name is at most 63 printable ASCII bytes (0x20-0x7E)."
         },
-        "ttl": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 255,
-          "default": 32,
-          "description": "IPv4 multicast TTL. Emitted in SDP as c=IN IP4 <group>/<ttl> and applied with IP_MULTICAST_TTL. Ignored for unicast destinations."
-        },
         "sourceFilter": {
           "type": "boolean",
           "default": true,
           "description": "Emit an RFC 4570 single-source a=source-filter line for multicast flows. Default on: the reference daemon always emits it and SSM/IGMPv3 receivers require it; AES67 itself treats it as optional."
-        },
-        "sampleRate": {
-          "type": "integer",
-          "enum": [48000],
-          "default": 48000,
-          "description": "RTP sampling rate / media-clock rate. 48 kHz only: AES67 mandates it and the renderer path does not resample. Other rates are rejected at prepare()."
         },
         "ptimeUs": {
           "type": "integer",
@@ -578,13 +565,6 @@
           "maximum": 127,
           "default": 96
         },
-        "ssrc": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 4294967295,
-          "default": 0,
-          "description": "0 derives a random SSRC base for this session; flow k uses base + k (RFC 3550 sec 5.1 recommends a random unique SSRC, and a fixed value would collide between senders)."
-        },
         "srcInterfaceIp": {
           "type": "string",
           "default": "",
@@ -593,18 +573,11 @@
         "ptp": {
           "type": ["object", "null"],
           "additionalProperties": false,
-          "description": "The sender follows an external grandmaster only; there is no topology mode, BMCA or local fallback.",
+          "description": "The sender follows an external grandmaster only; there is no topology mode, BMCA or local fallback. Timestamping is always software; the sender never uses hardware timestamping.",
           "properties": {
             "domain": { "type": "integer", "minimum": 0, "maximum": 127, "default": 0 },
-            "lockTimeoutMs": { "type": "integer", "minimum": 100, "maximum": 120000, "default": 5000 },
-            "timestamping": { "enum": ["auto", "software", "hardware"], "default": "auto" }
+            "lockTimeoutMs": { "type": "integer", "minimum": 100, "maximum": 120000, "default": 5000 }
           }
-        },
-        "ptpGmid": {
-          "type": "string",
-          "const": "",
-          "default": "",
-          "description": "Leave empty. The module derives the advertised grandmaster identity from the locked PTP source."
         },
         "ptpDomain": {
           "type": "integer",
@@ -623,13 +596,11 @@
             "required": ["destIp", "channels"],
             "properties": {
               "destIp": {"type": "string", "description": "Explicit IPv4 unicast destination or class-D multicast group (224/4) of this flow. Required per flow: the sender rejects a flow without it; the web save path materializes the documented base+index allocation into the file before validation, so a saved config always shows every per-flow address."},
-              "ttl": {"type": "integer", "minimum": 1, "maximum": 255, "default": 0, "description": "Per-flow multicast TTL override (0 = inherit the session-level ttl; ignored for unicast). The save path materializes the inherited value into each multicast flow so the saved file is self-describing."},
               "port": {"type": "integer", "minimum": 0, "maximum": 65535, "default": 5004, "description": "UDP port of this flow. 0 selects the session basePort and the web save path materializes it. Multicast flows normally share basePort and differ by group; explicit rows may name another even port. FLP01 ports 5010/5012 should migrate to 5004 with unique groups."},
               "channels": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Wire channels in this flow. AES67 media profile is 1-8 (sec 7.3 line 1556-1558); the 1440-byte payload budget can lower that. 16-channel layouts split as 2 x 8ch."},
               "channelOffset": {"type": "integer", "minimum": 0, "maximum": 15, "description": "First wire channel of this flow in the session-wide interleaved input (flow0=0, flow1=8 for 16ch)."},
               "payloadType": {"type": "integer", "minimum": 96, "maximum": 127, "description": "Omitted inherits the session-level payloadType."},
-              "ssrc": {"type": "integer", "minimum": 0, "maximum": 4294967295, "default": 0, "description": "0 derives a unique per-flow SSRC from the base default."},
-              "srcInterfaceIp": {"type": "string", "default": "", "description": "Per-flow egress interface override (unicast IPv4). Empty inherits the session-level srcInterfaceIp; the save path materializes the inherited value so each flow's full destination tuple (group + port + TTL + source interface) is persisted per flow."}
+              "srcInterfaceIp": {"type": "string", "default": "", "description": "Per-flow egress interface override (unicast IPv4). Empty inherits the session-level srcInterfaceIp; the save path materializes the inherited value so each flow's full destination tuple (group + port + source interface) is persisted per flow."}
             }
           }
         },
@@ -641,7 +612,7 @@
           "items": {"type": "integer", "minimum": 0, "maximum": 15}
         }
       },
-      "description": "AES67 RTP/L16/L24 transport only. Channel count, channel order and labels come from outputLayout and routing; no downmix happens here."
+      "description": "AES67 RTP/L16/L24 transport only. Channel count, channel order and labels come from outputLayout and routing; no downmix happens here. The media profile is fixed: 48 kHz, 1/4 ms packet times, multicast TTL 32 and a per-session random SSRC; none of these are configurable."
     },
     "unifiedSlotProfile": {
       "enum": ["standard", "dtsxHtCompact"],

@@ -16,20 +16,20 @@ pub const standard_flow_channels: u16 = 8;
 pub const max_payload_bytes: usize = 1440;
 pub const default_port: u16 = 5004;
 pub const default_payload_type: u8 = 96;
-/// RFC 3550 sec 5.1 line 857-862: SSRC should be random. Zero asks the module
-/// to pick a random per-session base and keep flow k = base + k.
-pub const default_ssrc: u32 = 0;
 /// Fixed safety ring, in milliseconds. Not user-tunable.
 pub const fixed_ring_ms: u16 = 30;
 pub const default_ptp_domain: u16 = 0;
-pub const default_ttl: u8 = 32;
+/// AES67 mandatory media rate; the renderer path does not resample.
+pub const fixed_sample_rate: u32 = 48_000;
+/// Fixed multicast hop limit (RFC 3550 default); not user-tunable.
+pub const fixed_ttl: u8 = 32;
 pub const default_sap_interval_ms: u32 = 30_000;
 /// aes67.name: optional device/session name advertised in SDP and receiver
 /// device lists. Trimmed length must fit 63 bytes of printable ASCII.
 pub const max_name_len: usize = 63;
 
 /// Only the AES67 mandatory rate; the renderer path does not resample.
-pub const supported_sample_rates = [_]u32{48_000};
+pub const supported_sample_rates = [_]u32{fixed_sample_rate};
 /// The 1 ms media profile plus the optional 4 ms row.
 pub const supported_packet_times_us = [_]u16{ 1_000, 4_000 };
 
@@ -95,16 +95,12 @@ pub const Flow = struct {
     channels: u16 = 8,
     channelOffset: u16 = 0,
     payloadType: ?u8 = null,
-    ssrc: u32 = 0,
-    ttl: u8 = 0,
     srcInterfaceIp: []const u8 = "",
 };
 
-pub const Timestamping = enum(u32) { auto, software, hardware };
 pub const Ptp = struct {
     domain: u16 = default_ptp_domain,
     lockTimeoutMs: u32 = 5000,
-    timestamping: Timestamping = .auto,
 
     pub fn validate(self: Ptp) !void {
         if (self.domain > 127) return error.InvalidAes67PtpDomain;
@@ -114,8 +110,6 @@ pub const Ptp = struct {
 
 /// Parsed playback.json aes67 object. Slices borrow the parsed document.
 pub const File = struct {
-    /// Sampling rate: 48 kHz only (AES67 mandatory; no resampler).
-    sampleRate: u32 = 48_000,
     /// Packet time in microseconds: 1000 or 4000.
     ptimeUs: u16 = 1_000,
     /// null selects L24, the production encoding; L16 stays selectable.
@@ -130,16 +124,13 @@ pub const File = struct {
     /// SAP repeat interval in milliseconds (1000-300000; daemon uses 30000).
     sapIntervalMs: u32 = default_sap_interval_ms,
     payloadType: u8 = default_payload_type,
-    ssrc: u32 = default_ssrc,
     srcInterfaceIp: []const u8 = "",
-    ptpGmid: []const u8 = "",
     ptpDomain: u16 = default_ptp_domain,
     ptp: ?Ptp = null,
     /// aes67.name: optional device/session name advertised in SDP and in
     /// receiver device lists. Empty = unset (session open derives
     /// NSP-<COMPUTERNAME>); otherwise trimmed length <= 63 printable ASCII.
     name: []const u8 = "",
-    ttl: u8 = default_ttl,
     /// Emit RFC 4570 source-filter for multicast flows. Default on: the daemon
     /// always emits it and SSM/IGMPv3 receivers need it (audit 2026-11-23 item 6).
     sourceFilter: bool = true,
@@ -173,22 +164,6 @@ pub fn formatIpv4(address: [4]u8) [15]u8 {
     var out: [15]u8 = [_]u8{0} ** 15;
     const text = std.fmt.bufPrint(&out, "{d}.{d}.{d}.{d}", .{ address[0], address[1], address[2], address[3] }) catch return out;
     _ = text;
-    return out;
-}
-
-fn parseGmid(text: []const u8) !?[23]u8 {
-    if (text.len == 0) return null;
-    if (text.len != 23) return error.InvalidAes67PtpGmid;
-    var out: [23]u8 = undefined;
-    for (text, 0..) |ch, index| {
-        if (index % 3 == 2) {
-            if (ch != '-') return error.InvalidAes67PtpGmid;
-            out[index] = ch;
-        } else {
-            if (!std.ascii.isHex(ch)) return error.InvalidAes67PtpGmid;
-            out[index] = std.ascii.toUpper(ch);
-        }
-    }
     return out;
 }
 
@@ -247,7 +222,6 @@ pub const PreparedFlow = struct {
     dest_text: [15]u8,
     port: u16,
     payload_type: u8,
-    ssrc: u32,
     channels: u16,
     channel_offset: u16,
     multicast: bool = false,
@@ -265,9 +239,7 @@ pub const Prepared = struct {
     bit_depth: BitDepth,
     bytes_per_sample: u8,
     payload_type: u8,
-    ssrc: u32,
     src_interface_ip: ?[4]u8,
-    ptp_gmid: ?[23]u8,
     ptp_domain: u16,
     ring_ms: u16,
     prebuffer_frames: u32,
@@ -305,8 +277,6 @@ fn appendFlow(
     channels: u16,
     offset: u16,
     payload_type: u8,
-    ssrc: u32,
-    ttl: u8,
     source: ?[4]u8,
 ) !void {
     for (prepared.flows[0..index]) |previous| {
@@ -314,20 +284,16 @@ fn appendFlow(
             return error.Aes67DuplicateFlowDestination;
         if (dest.multicast and previous.multicast and std.mem.eql(u8, &previous.dest_ip, &dest.address))
             return error.Aes67DuplicateFlowGroup;
-        // SSRC 0 means "module picks a random per-session base + index"; it is
-        // not a real identifier yet, so it cannot conflict.
-        if (ssrc != 0 and previous.ssrc == ssrc) return error.Aes67DuplicateFlowSsrc;
     }
     prepared.flows[index] = .{
         .dest_ip = dest.address,
         .dest_text = formatIpv4(dest.address),
         .port = port,
         .payload_type = payload_type,
-        .ssrc = ssrc,
         .channels = channels,
         .channel_offset = offset,
         .multicast = dest.multicast,
-        .ttl = ttl,
+        .ttl = fixed_ttl,
         .source_ip = source,
     };
 }
@@ -351,17 +317,13 @@ fn validateName(name: []const u8) !void {
 pub fn prepare(file: File, channels: usize) !Prepared {
     if (channels == 0 or channels > max_channels) return error.Aes67ChannelCount;
     try validateName(file.name);
-    if (std.mem.indexOfScalar(u32, &supported_sample_rates, file.sampleRate) == null)
-        return error.InvalidAes67SampleRate;
-    // The renderer path (output_processing.zig) feeds 48 kHz PCM and the
-    // pipeline-creation ABI has no sample-rate parameter, so any other RTP rate
-    // would timestamp 48 kHz frames at the wrong cadence without an error.
-    // Reject it until processingConfig() carries a rate and resampling exists.
-    if (file.sampleRate != 48_000) return error.UnsupportedAes67SampleRate;
     if (std.mem.indexOfScalar(u16, &supported_packet_times_us, file.ptimeUs) == null)
         return error.InvalidAes67Ptime;
-    const samples = samplesPerPacket(file.sampleRate, file.ptimeUs) orelse return error.InvalidAes67Ptime;
-    const bit_depth = file.codec orelse defaultBitDepth(file.sampleRate);
+    // The renderer path (output_processing.zig) feeds 48 kHz PCM and the
+    // pipeline-creation ABI has no sample-rate parameter: the media rate is
+    // fixed at 48 kHz and any other rate would timestamp frames wrong.
+    const samples = samplesPerPacket(fixed_sample_rate, file.ptimeUs) orelse return error.InvalidAes67Ptime;
+    const bit_depth = file.codec orelse defaultBitDepth(fixed_sample_rate);
     const bytes_per_sample = bit_depth.bytes();
     const fit = maxChannelsPerFlow(samples, bytes_per_sample);
     // AES67 1-8 channels per flow, lowered by the 1440-byte payload budget.
@@ -371,7 +333,6 @@ pub fn prepare(file: File, channels: usize) !Prepared {
     if (file.basePort == 0 or file.basePort < 1024 or file.basePort % 2 != 0)
         return error.InvalidAes67Port;
     if (file.ptpDomain > 127) return error.InvalidAes67PtpDomain;
-    if (file.ttl == 0) return error.InvalidAes67Ttl;
     if (file.payloadType < 96 or file.payloadType > 127) return error.InvalidAes67PayloadType;
     if (file.sapIntervalMs < 1000 or file.sapIntervalMs > 300000) return error.InvalidAes67SapInterval;
 
@@ -392,23 +353,18 @@ pub fn prepare(file: File, channels: usize) !Prepared {
         if (!isUnicastIpv4(value)) return error.InvalidAes67SourceInterface;
         source = value;
     }
-    const gmid = try parseGmid(file.ptpGmid);
-    if (gmid != null) return error.Aes67PtpGmidRequiresLock;
-
     const total: u16 = @intCast(channels);
     var prepared = Prepared{
         .dest_ip = .{ 0, 0, 0, 0 },
         .dest_text = [_]u8{0} ** 15,
         .port = file.basePort,
         .frames_per_packet = samples,
-        .sample_rate = file.sampleRate,
+        .sample_rate = fixed_sample_rate,
         .packet_time_us = file.ptimeUs,
         .bit_depth = bit_depth,
         .bytes_per_sample = bytes_per_sample,
         .payload_type = file.payloadType,
-        .ssrc = file.ssrc,
         .src_interface_ip = source,
-        .ptp_gmid = gmid,
         .ptp_domain = file.ptpDomain,
         // Latency is fixed, not user-tunable: one packet of prebuffer (only
         // the silence/real-audio gate) and a 30 ms safety ring.
@@ -428,7 +384,7 @@ pub fn prepare(file: File, channels: usize) !Prepared {
     var count: usize = 0;
     if (file.flows) |flows| {
         if (flows.len == 0 or flows.len > max_flows) return error.InvalidAes67FlowCount;
-        for (flows, 0..) |flow, index| {
+        for (flows) |flow| {
             if (flow.channels == 0 or flow.channels > flow_cap) return error.InvalidAes67FlowChannels;
             if (flow.channels > total -| offset) return error.InvalidAes67FlowChannels;
             if (flow.channelOffset != offset) return error.InvalidAes67FlowOffset;
@@ -439,8 +395,6 @@ pub fn prepare(file: File, channels: usize) !Prepared {
                 return error.Aes67PayloadTooLarge;
             const flow_payload_type = flow.payloadType orelse file.payloadType;
             if (flow_payload_type < 96 or flow_payload_type > 127) return error.InvalidAes67PayloadType;
-            const flow_ttl: u8 = if (flow.ttl == 0) file.ttl else flow.ttl;
-            if (dest.multicast and flow_ttl == 0) return error.InvalidAes67Ttl;
             var flow_source: ?[4]u8 = source;
             if (flow.srcInterfaceIp.len != 0) {
                 var value: [4]u8 = undefined;
@@ -448,8 +402,7 @@ pub fn prepare(file: File, channels: usize) !Prepared {
                 if (!isUnicastIpv4(value)) return error.InvalidAes67SourceInterface;
                 flow_source = value;
             }
-            const ssrc = if (flow.ssrc != 0) flow.ssrc else if (file.ssrc == 0) 0 else file.ssrc +% @as(u32, @intCast(index));
-            try appendFlow(&prepared, count, dest, port, flow.channels, flow.channelOffset, flow_payload_type, ssrc, flow_ttl, flow_source);
+            try appendFlow(&prepared, count, dest, port, flow.channels, flow.channelOffset, flow_payload_type, flow_source);
             offset += flow.channels;
             count += 1;
         }
@@ -481,8 +434,7 @@ pub fn prepare(file: File, channels: usize) !Prepared {
                 file.basePort
             else
                 std.math.add(u16, file.basePort, @intCast(2 * index)) catch return error.InvalidAes67Port;
-            const ssrc = if (file.ssrc == 0) 0 else file.ssrc +% @as(u32, @intCast(index));
-            try appendFlow(&prepared, index, .{ .address = dest_address, .multicast = base.multicast }, port, counts[index], derived_offset, file.payloadType, ssrc, file.ttl, source);
+            try appendFlow(&prepared, index, .{ .address = dest_address, .multicast = base.multicast }, port, counts[index], derived_offset, file.payloadType, source);
             derived_offset += counts[index];
         }
         count = flow_count;
@@ -494,7 +446,6 @@ pub fn prepare(file: File, channels: usize) !Prepared {
     prepared.dest_text = prepared.flows[0].dest_text;
     prepared.port = prepared.flows[0].port;
     prepared.payload_type = prepared.flows[0].payload_type;
-    prepared.ssrc = prepared.flows[0].ssrc;
     for (prepared.flows[0..prepared.flow_count]) |flow| {
         // Multicast needs an egress interface. Unicast does not: the module
         // connects the socket and derives the real source from local_addr(),

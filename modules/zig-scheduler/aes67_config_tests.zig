@@ -22,6 +22,9 @@ test "defaults are the AES67 baseline: 48 kHz, 1 ms, L24, 5004" {
     try std.testing.expectEqual(@as(u8, 96), prepared.payload_type);
     try std.testing.expect(prepared.source_filter);
     try std.testing.expect(prepared.multicast);
+    // TTL is fixed at the AES67 default and exposed only on the prepared plan.
+    try std.testing.expectEqual(cfg.fixed_ttl, prepared.ttl);
+    try std.testing.expectEqual(cfg.fixed_ttl, prepared.flows[0].ttl);
     try std.testing.expectEqual(@as(f64, 1.0), prepared.ptimeMilliseconds());
     try std.testing.expectEqual(@as(f64, 1000.0), prepared.packetsPerSecond());
 }
@@ -69,12 +72,7 @@ test "4 ms keeps 16ch L24 as eight 2ch flows inside the 1440 B budget" {
     try std.testing.expectEqual(@as(u16, 2), l16.flows[5].channels);
 }
 
-test "only 48 kHz and 1/4 ms packet times are accepted" {
-    for ([_]u32{ 44_100, 88_200, 96_000, 176_400, 192_000, 352_800 }) |rate| {
-        var file = multicastFile();
-        file.sampleRate = rate;
-        try std.testing.expectError(error.InvalidAes67SampleRate, cfg.prepare(file, 16));
-    }
+test "only 1/4 ms packet times are accepted at the fixed 48 kHz rate" {
     for ([_]u16{ 125, 250, 333, 500, 2_000, 300 }) |ptime| {
         var file = multicastFile();
         file.ptimeUs = ptime;
@@ -179,13 +177,35 @@ test "playback JSON accepts the surviving transport fields" {
     const allocator = std.testing.allocator;
     const text =
         "{\"bridgeDll\":\"C:/fixture/bridge.dll\",\"outputBackend\":\"aes67\",\"outputLayout\":\"9.1.6\"," ++
-        "\"sampleRate\":48000,\"aes67\":{\"sampleRate\":48000,\"ptimeUs\":4000,\"codec\":\"L24\"," ++
+        "\"sampleRate\":48000,\"aes67\":{\"ptimeUs\":4000,\"codec\":\"L24\"," ++
         "\"basePort\":5004,\"groupBase\":\"239.69.0.1\"," ++
         "\"sapAddress\":\"224.2.127.254\",\"sapIntervalMs\":30000,\"srcInterfaceIp\":\"192.0.2.63\"}}";
     var parsed = try playback.parse(allocator, text);
     defer parsed.deinit();
     try parsed.value.validate();
     const prepared = try cfg.prepare(parsed.value.aes67.?, 16);
+    try std.testing.expectEqual(@as(u32, 48_000), prepared.sample_rate);
     try std.testing.expectEqual(@as(u16, 4_000), prepared.packet_time_us);
     try std.testing.expectEqual(@as(u8, 8), prepared.flow_count);
+}
+
+test "removed AES67 knobs are rejected instead of accepted" {
+    // The PR never shipped, so there is no compatibility contract: the typed
+    // parser fails closed on every field that is now fixed or auto-generated.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const base = "{\"bridgeDll\":\"C:/fixture/bridge.dll\",\"outputBackend\":\"aes67\",\"aes67\":";
+    const removed = [_][]const u8{
+        "{\"ttl\":32}",
+        "{\"ssrc\":1314082870}",
+        "{\"sampleRate\":48000}",
+        "{\"ptpGmid\":\"\"}",
+        "{\"ptp\":{\"timestamping\":\"software\"}}",
+        "{\"ptpDomain\":0,\"flows\":[{\"destIp\":\"192.0.2.20\",\"channels\":8,\"ttl\":32}]}",
+        "{\"ptpDomain\":0,\"flows\":[{\"destIp\":\"192.0.2.20\",\"channels\":8,\"ssrc\":1}]}",
+    };
+    for (removed) |fragment| {
+        const text = try std.fmt.allocPrint(arena.allocator(), "{s}{s}}}", .{ base, fragment });
+        try std.testing.expectError(error.UnknownField, playback.parse(arena.allocator(), text));
+    }
 }

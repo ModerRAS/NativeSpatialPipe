@@ -8,7 +8,7 @@ export const deviceChannels=value=>value.outputBackend==='wasapi'?['L','R']:layo
 // Destinations live exclusively in aes67.flows. aes67.name is deliberately
 // absent: an unset name means the runtime picks NSP-<COMPUTERNAME>, and saving
 // must not inject a default for it. Packetization is driven by aes67.ptimeUs.
-export const aes67Defaults={ptimeUs:1000,payloadType:96,ssrc:0,srcInterfaceIp:'',ptpDomain:0,ttl:32,sapAddress:'',sapIntervalMs:30000};
+export const aes67Defaults={ptimeUs:1000,payloadType:96,srcInterfaceIp:'',ptpDomain:0,sapAddress:'',sapIntervalMs:30000};
 // One AES67 RTP flow carries at most 8 L24 channels (48 frames x 8 ch x 3 B
 // = 1152 B <= the 1440 B RFC 3550 budget). The backend accepts 1-8 explicit
 // flows whose contiguous channel offsets sum to the layout channel count; the
@@ -32,36 +32,15 @@ export function aes67CodecBytes(rate){return 3;}
 // RTP payload budget (4 ms L24 fits only two channels). Mirrors
 // aes67_config.zig maxChannelsPerFlow.
 export function aes67MaxChannelsPerFlow(aes){
- const rate=Number(aes?.sampleRate??48000),samples=aes67SamplesPerPacket(rate,aes?.ptimeUs??1000);
+ // The AES67 media profile is always the 48 kHz L24 one.
+ const samples=aes67SamplesPerPacket(48000,aes?.ptimeUs??1000);
  if(!samples)return aes67MaxFlowChannels;
- return Math.max(1,Math.min(aes67MaxFlowChannels,Math.floor(1440/(samples*aes67CodecBytes(rate)))));
+ return Math.max(1,Math.min(aes67MaxFlowChannels,Math.floor(1440/(samples*aes67CodecBytes(48000)))));
 }
 // Optional wire-order permutation example: the 9.1.6 renderer order mapped onto
 // the 16ch container order. Transmitted channel k carries source channel
 // channelMap[k]; without a map the renderer source order is used.
 export const aes67StandardChannelMap916=[6,7,2,3,8,9,4,5,0,1,10,11,14,15,12,13];
-// RTP layer default SSRC, matching aes67_config.zig default_ssrc (NSP6).
-export const aes67DefaultSsrc=0x4E535036;
-// Per-flow SSRC: a flow ssrc of 0/absent means "derived at runtime as
-// base + flow index" (base = top-level ssrc, default 0x4E535036). The UI
-// accepts 0 to preserve runtime derivation and previews the effective value.
-export function effectiveAes67FlowSsrc(aes,index){
- const explicit=Number(aes?.flows?.[index]?.ssrc);
- if(Number.isInteger(explicit)&&explicit>0)return explicit;
- const base=Number.isInteger(Number(aes?.ssrc))&&Number(aes.ssrc)>0?Number(aes.ssrc):aes67DefaultSsrc;
- return (base+index)>>>0;
-}
-// SSRC is stored as a 32-bit integer (the flows[] JSON storage format) but
-// every human-facing surface shows hexadecimal; input accepts both.
-export function formatAes67Ssrc(value){return '0x'+(Number(value)>>>0).toString(16).toUpperCase();}
-export function parseAes67Ssrc(text){
- const value=String(text??'').trim().toLowerCase();
- if(value==='')return null;
- if(/^0x[0-9a-f]+$/.test(value))return parseInt(value,16);
- if(/^-?[0-9]+$/.test(value))return Number(value);
- if(/^[0-9a-f]{1,8}$/.test(value))return parseInt(value,16)>>>0;
- return NaN;
-}
 // Pure form model: preserve existing optional/legacy fields and avoid coercing
 // empty/invalid numeric entries into valid zero values.
 export const channelLabels=['L','R','C','LFE','Ls','Rs','Lrs','Rrs','Ltf','Rtf','Ltr','Rtr'];
@@ -99,8 +78,8 @@ export function prepare(config,id){
   // selected, so normalise it in place instead of dropping or recreating it.
   if(value.aes67&&typeof value.aes67==='object'){value.aes67={...aes67Defaults,...value.aes67};}
   else if(value.outputBackend==='aes67')value.aes67={...aes67Defaults,flows:proposeAes67Flows(layoutFor(value.outputLayout).channels.length)};
-  if(value.aes67?.ptp==null&&value.aes67)value.aes67.ptp={domain:value.aes67.ptpDomain,lockTimeoutMs:5000,timestamping:'auto'};
-  else if(value.aes67?.ptp&&typeof value.aes67.ptp==='object'&&!Array.isArray(value.aes67.ptp))value.aes67.ptp={domain:0,lockTimeoutMs:5000,timestamping:'auto',...value.aes67.ptp};
+  if(value.aes67?.ptp==null&&value.aes67)value.aes67.ptp={domain:value.aes67.ptpDomain,lockTimeoutMs:5000};
+  else if(value.aes67?.ptp&&typeof value.aes67.ptp==='object'&&!Array.isArray(value.aes67.ptp))value.aes67.ptp={domain:0,lockTimeoutMs:5000,...value.aes67.ptp};
   value.recording??={};value.recording.pcm??=false;value.recording.telemetrySnapshots??=false;value.recording.rawStreamStats??=false;
   if(value.notebookFilterFile&&!value.lsac){
    value.lsac={enabled:true,filterFile:value.notebookFilterFile,virtualBass:value.notebookVirtualBass,loudness:value.outputProcessing?.loudness};
@@ -135,6 +114,14 @@ export function prepare(config,id){
     if(sum!==layoutCount)replanAes67ForLayout(value.aes67,layoutCount);
    }
   }
+  // AES67 protocol-fixed parameters are not configurable: the editor never
+  // writes a base/per-flow SSRC, multicast TTL, timestamping mode or block
+  // sample-rate mirror, and legacy values are dropped instead of round-tripped.
+  if(value.aes67&&typeof value.aes67==='object'){
+   delete value.aes67.ssrc;delete value.aes67.ttl;delete value.aes67.sampleRate;
+   if(Array.isArray(value.aes67.flows))for(const flow of value.aes67.flows){if(!flow||typeof flow!=='object')continue;delete flow.ssrc;delete flow.ttl;}
+   if(value.aes67.ptp&&typeof value.aes67.ptp==='object'&&!Array.isArray(value.aes67.ptp))delete value.aes67.ptp.timestamping;
+  }
   if(value.renderer==='olr')value.renderer='roar';
   value.mode=value.renderer==='lira'?null:(value.mode??'olr');value.channelOrder??='olr';value.rendererDll??='';
   value.outputProcessing??={};value.outputProcessing.bypass??=false;
@@ -146,6 +133,9 @@ export function prepare(config,id){
   }
   value.routing??={};value.routing.physicalChannels??=Array.from({length:count},(_,i)=>i);
   value.sourceStream??=0;value.sampleRate??=48000;value.bufferFrames??=0;value.master??=1;value.clockSync??=true;value.prebufferFrames??=0;value.drainTimeoutMs??=5000;
+  // AES67, native AoIP and WASAPI use the fixed 48 kHz media rate; only ASIO
+  // follows the device's own clock rate.
+  if(['aes67','aoip','wasapi'].includes(value.outputBackend))value.sampleRate=48000;
  }
  if(value.roarCustomLayout?.measurementFile==='')value.roarCustomLayout.measurementFile=null;
  return value;
@@ -165,9 +155,6 @@ export function finish(value){
     if(aes67HasUserData(value.aes67))delete value.aes67.flows;
     else delete value.aes67;
  }
- // One sample-rate control: for AES67 the renderer rate is the RTP media-clock
- // rate, so materialize it into the block the scheduler validates.
- if(value.outputBackend==='aes67'&&value.aes67&&typeof value.aes67==='object')value.aes67.sampleRate=value.sampleRate;
  if(value.pcmCapture?.enabled===false){
   if(value.pcmCapture.routeToOutput)value.pcmCapture.routeToOutput=false;
   if(value.wasapiUpmix?.enabled)value.wasapiUpmix.enabled=false;
@@ -233,14 +220,13 @@ export function materializeAes67Destinations(aes){
   }
   const flowMulticast=multicastIpv4(flow.destIp);
   flow.port??=flowMulticast?sessionPort:basePort+2*index;
-  if(flowMulticast&&(flow.ttl==null||flow.ttl===0))flow.ttl=aes.ttl??32;
   if(!flow.srcInterfaceIp&&aes.srcInterfaceIp)flow.srcInterfaceIp=aes.srcInterfaceIp;
  });
 }
 // Re-plan flow widths to a new channel count while keeping each flow's
-// explicit destination/port/SSRC overrides (same rule the ptime/packing
-// replan uses). Shared by layout changes and backend switches so both paths
-// agree and extension packing is honored.
+// explicit destination/port overrides (same rule the ptime/packing replan
+// uses). Shared by layout changes and backend switches so both paths agree and
+// extension packing is honored.
 export function replanAes67ForLayout(aes,channels){
  if(!aes||typeof aes!=='object'||!Array.isArray(aes.flows)||aes.flows.length===0)return aes;
  if(!Number.isInteger(channels)||channels<=0)return aes;
@@ -259,21 +245,15 @@ export function aes67HasUserData(aes){
  if(String(aes.sapAddress??'').trim())return true;
  if(aes.sapIntervalMs!=null&&Number(aes.sapIntervalMs)!==30000)return true;
  if(aes.basePort!=null&&Number(aes.basePort)!==5004)return true;
- if(aes.sampleRate!=null&&Number(aes.sampleRate)!==48000)return true;
  if(aes.ptimeUs!=null&&Number(aes.ptimeUs)!==1000)return true;
  if(aes.payloadType!=null&&Number(aes.payloadType)!==96)return true;
- if(aes.ssrc!=null&&Number(aes.ssrc)!==0)return true;
- if(aes.ttl!=null&&Number(aes.ttl)!==32)return true;
- const ptpDefaults={domain:0,lockTimeoutMs:5000,timestamping:'auto'};
+ const ptpDefaults={domain:0,lockTimeoutMs:5000};
  if(aes.ptp&&typeof aes.ptp==='object')for(const [key,value]of Object.entries(ptpDefaults)){const current=aes.ptp[key];if(current!==undefined&&current!==null&&current!==value)return true;}
- if(String(aes.ptpGmid??'').trim())return true;
  if(Array.isArray(aes.flows))for(const flow of aes.flows){
   if(!flow||typeof flow!=='object')continue;
   if(String(flow.destIp??'').trim())return true;
   if(flow.port!=null&&Number(flow.port)!==5004)return true;
-  if(flow.ssrc!=null&&Number(flow.ssrc)!==0)return true;
   if(flow.payloadType!=null&&Number(flow.payloadType)!==96)return true;
-  if(flow.ttl!=null&&Number(flow.ttl)!==0&&Number(flow.ttl)!==32)return true;
   if(String(flow.srcInterfaceIp??'').trim())return true;
  }
  return false;
@@ -294,12 +274,11 @@ export function aes67BlockProblems(aes,channels){
  if(flows.length>8)problems.push({path:'aes67.flows',message:'AES67 最多支持 8 条流'});
  if(!flows.length)problems.push({path:'aes67.flows.0.destIp',message:'AES67 后端需要完整的 aes67 网络配置'});
  // ptimeUs drives packetization.
- const samples=aes67SamplesPerPacket(Number(aes?.sampleRate??48000),aes?.ptimeUs??1000);
+ const samples=aes67SamplesPerPacket(48000,aes?.ptimeUs??1000);
  if(samples===null)problems.push({path:'aes67.ptimeUs',message:'AES67 ptimeUs 必须是 1000 或 4000 微秒'});
  if(Object.hasOwn(aes??{},'sapAddress')&&String(aes.sapAddress??'')!==''&&!multicastIpv4(aes.sapAddress))problems.push({path:'aes67.sapAddress',message:'AES67 SAP 组必须是空或有效的组播 IPv4'});
  if(Object.hasOwn(aes??{},'sapIntervalMs')&&!intRange(aes.sapIntervalMs,1000,300000))problems.push({path:'aes67.sapIntervalMs',message:'AES67 SAP 间隔必须在 1000–300000 ms'});
  if(!intRange(aes?.payloadType,96,127))problems.push({path:'aes67.payloadType',message:'AES67 payloadType 必须在 96–127'});
- if(!intRange(aes?.ssrc,0,4294967295))problems.push({path:'aes67.ssrc',message:'AES67 SSRC 必须在 0–4294967295'});
  if(String(aes?.srcInterfaceIp??'')!==''&&!unicastIpv4(aes?.srcInterfaceIp))problems.push({path:'aes67.srcInterfaceIp',message:'AES67 源网卡 IP 必须留空或为有效的单播 IPv4'});
  // Optional device name: empty/blank means "omit" (runtime derives
  // NSP-<COMPUTERNAME>); otherwise printable ASCII with spaces, <=63 trimmed.
@@ -308,7 +287,6 @@ export function aes67BlockProblems(aes,channels){
   else if(aes.name.trim().length>63)problems.push({path:'aes67.name',message:'AES67 设备名最长 63 个字符'});
   else if(!/^[\x20-\x7E]*$/.test(aes.name))problems.push({path:'aes67.name',message:'AES67 设备名只能包含可打印 ASCII 字符（含空格）'});
  }
- if(String(aes?.ptpGmid??'').trim()!=='')problems.push({path:'aes67.ptpGmid',message:'AES67 PTP GMID 必须留空，由模块从锁定的时钟取得'});
  if(!intRange(aes?.ptpDomain,0,127))problems.push({path:'aes67.ptpDomain',message:'AES67 PTP domain 必须在 0–127'});
  if(aes?.ptp!=null){
   const ptp=aes.ptp;
@@ -316,10 +294,8 @@ export function aes67BlockProblems(aes,channels){
   else{
    if(Object.hasOwn(ptp,'domain')&&!intRange(ptp.domain,0,127))problems.push({path:'aes67.ptp.domain',message:'AES67 PTP domain 必须在 0–127'});
    if(Object.hasOwn(ptp,'lockTimeoutMs')&&!intRange(ptp.lockTimeoutMs,100,120000))problems.push({path:'aes67.ptp.lockTimeoutMs',message:'AES67 PTP 锁定超时必须在 100–120000 ms'});
-   if(Object.hasOwn(ptp,'timestamping')&&!['auto','software','hardware'].includes(ptp.timestamping))problems.push({path:'aes67.ptp.timestamping',message:'AES67 PTP 时间戳模式必须是 auto、software 或 hardware'});
   }
  }
- if(!intRange(aes?.ttl,1,255))problems.push({path:'aes67.ttl',message:'AES67 组播 TTL 必须在 1–255'});
  // Multi-flow rows are validated like the backend does: contiguous channel
  // coverage of the layout, per-flow destination/port ranges and no duplicate
  // (address,port) pair. A multicast destination requires srcInterfaceIp.
@@ -328,7 +304,6 @@ export function aes67BlockProblems(aes,channels){
  const basePort=intRange(Number(aes?.basePort??5004),1024,65534)&&Number(aes?.basePort??5004)%2===0?Number(aes?.basePort??5004):5004;
  const seen=new Set();
  const seenGroups=new Set();
- const seenSsrc=new Map();
  flows.forEach((flow,index)=>{
   if(!isAes67Destination(flow?.destIp))problems.push({path:'aes67.flows.'+index+'.destIp',message:'流 '+(index+1)+' 目标 IP 必须是有效的单播 IPv4 或组播组'});
   // Mirror aes67_config.zig: RTP ports are 1024-65534 even.
@@ -336,7 +311,6 @@ export function aes67BlockProblems(aes,channels){
   if(!intRange(flow?.channels,1,aes67MaxChannelsPerFlow(aes)))problems.push({path:'aes67.flows.'+index+'.channels',message:'流 '+(index+1)+' 声道必须在 1–'+aes67MaxChannelsPerFlow(aes)+'（当前打包模式）'});
   if(flow?.channelOffset!==offset)problems.push({path:'aes67.flows.'+index+'.channelOffset',message:'AES67 流声道偏移必须连续且从 0 开始'});
   offset+=Number(flow?.channels??0);
-  if(!intRange(flow?.ssrc??0,0,4294967295))problems.push({path:'aes67.flows.'+index+'.ssrc',message:'流 '+(index+1)+' SSRC 必须在 0x0–0xFFFFFFFF'});
   const address=parseIpv4(flow?.destIp)?.join('.');
   // Multicast flows share the base port and differ by group; unicast walks
   // base + 2k (RTP keeps even media ports).
@@ -351,12 +325,6 @@ export function aes67BlockProblems(aes,channels){
   const key=address+':'+Number(flow?.port??0);
   if(seen.has(key))problems.push({path:'aes67.flows.'+index+'.port',message:'流 '+(index+1)+' 目标地址与端口与前面的流重复'});
   seen.add(key);
-  // Cross-flow SSRC uniqueness on the effective on-wire value, reported
-  // in hexadecimal, the way audio people read SSRCs.
-  const ssrcValue=effectiveAes67FlowSsrc(aes,index);
-  const priorSsrc=seenSsrc.get(ssrcValue);
-  if(priorSsrc!==undefined)problems.push({path:'aes67.flows.'+index+'.ssrc',message:'流 '+(priorSsrc+1)+' 与流 '+(index+1)+' SSRC 冲突，各流必须不同：'+formatAes67Ssrc(ssrcValue)});
-  else seenSsrc.set(ssrcValue,index);
  });
  // Multicast egress is resolved per flow: a flow-level override or the
  // session-level value satisfies it; the sender fails closed otherwise.
@@ -374,8 +342,7 @@ export function validateAes67(value){
  if(value?.aes67!=null)problems=problems.concat(aes67BlockProblems(value.aes67,channels));
  else if(value?.outputBackend==='aes67')problems.push({path:'aes67.flows.0.destIp',message:'AES67 后端需要完整的 aes67 网络配置'});
  if(value?.outputBackend==='aes67'){
-  if(value.sampleRate!==48000)problems.push({path:'sampleRate',message:'AES67 当前仅支持 48000 Hz（后端尚未实现重采样）'});
-  if(value.aes67!=null&&value.aes67.sampleRate!=null&&Number(value.aes67.sampleRate)!==Number(value.sampleRate))problems.push({path:'sampleRate',message:'AES67 块内的采样率必须与设备采样率一致'});
+  if(value.sampleRate!==48000)problems.push({path:'sampleRate',message:'AES67 固定 48000 Hz（后端尚未实现重采样）'});
   if(!['fixed','unified'].includes(value.sourcePolicy))problems.push({path:'sourcePolicy',message:'AES67 选流方式必须是固定源流或统一输入'});
  }
  return problems;

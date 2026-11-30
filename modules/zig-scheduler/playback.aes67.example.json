@@ -10,19 +10,16 @@
   "driver": "",
   "aes67": {
     "payloadType": 96,
-    "ssrc": 0,
     "srcInterfaceIp": "192.0.2.1",
     "ptpDomain": 0,
     "ptp": {
       "domain": 0,
-      "lockTimeoutMs": 5000,
-      "timestamping": "software"
+      "lockTimeoutMs": 5000
     },
-    "ttl": 32,
     "sourceFilter": true,
     "flows": [
-      {"destIp": "192.0.2.20", "port": 5004, "channels": 8, "channelOffset": 0, "payloadType": 96, "ssrc": 0, "ttl": 32, "srcInterfaceIp": "192.0.2.1"},
-      {"destIp": "192.0.2.21", "port": 5004, "channels": 4, "channelOffset": 8, "payloadType": 96, "ssrc": 0, "ttl": 32, "srcInterfaceIp": "192.0.2.1"}
+      {"destIp": "192.0.2.20", "port": 5004, "channels": 8, "channelOffset": 0, "payloadType": 96, "srcInterfaceIp": "192.0.2.1"},
+      {"destIp": "192.0.2.21", "port": 5004, "channels": 4, "channelOffset": 8, "payloadType": 96, "srcInterfaceIp": "192.0.2.1"}
     ]
   },
   "outputLayout": "7.1.4",
