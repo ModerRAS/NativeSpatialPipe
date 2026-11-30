@@ -19,6 +19,7 @@ assert.equal(translate('C → 第 2 路','en'),'C → channel 2');
 assert.equal(translate('打包与负载','en'),'Packing and payload');
 assert.equal(translate('固定参数：48 kHz · L24 · 组播 TTL 32 · SSRC 自动生成 · 软件时间戳。','en'),'Fixed values: 48 kHz · L24 · multicast TTL 32 · SSRC automatic · software timestamp.');
 assert.equal(english['AES67 PTP GMID 必须留空，由模块从锁定的时钟取得'],undefined,'the legacy PTP GMID mapping is removed');
+for(const gone of ['PTP 时间戳模式','时间戳模式必须是','AES67 PTP 时间戳模式必须是 auto、software 或 hardware','仅组播目标生效，默认 32；单播忽略。逐流 TTL 为 0 时继承此值。','网卡驱动通常只提供软件时间戳','PTP 拓扑模式','由模块从锁定的时钟取得'])assert.equal(english[gone],undefined,'removed transport knobs have no UI text');
 for(const name of ['index.html','configuration.html']){
   const html=readFileSync(new URL(name,import.meta.url),'utf8');
   assert.ok(html.indexOf('/ui-language.js')<html.indexOf('<body'));

@@ -167,7 +167,7 @@ try{
   assert.equal(input('aes67.ttl'),undefined,'multicast TTL is fixed and hidden');
   assert.equal(input('aes67.ssrc'),undefined,'the base SSRC is not configurable');
   assert.equal(input('aes67.ptp.timestamping'),undefined,'timestamping is fixed to software and hidden');
-  assert.equal(input('aes67.ptpGmid'),undefined,'the PTP GMID is derived from the locked master and hidden');
+  assert.equal(input('aes67.ptpGmid'),undefined,'the PTP GMID field does not exist');
   const fixedNote=element('fields').querySelectorAll('p').find(item=>item.className==='aes67-fixed-note');
   assert.ok(fixedNote,'the AES67 panel states the protocol-fixed values');
   assert.match(fixedNote.textContent,/48 kHz/);assert.match(fixedNote.textContent,/L24/);

@@ -589,14 +589,14 @@
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
-          "description": "Optional explicit flows. When omitted, groupBase derives the plan: for multicast, flow k uses group base + k on port 5004; for unicast, flow k uses base + 2k on the single destination. When present, 1-8 flows must carry contiguous channelOffset covering the layout exactly, with one unique destination per flow (two multicast flows may never share a group). Each flow carries 1-8 channels (16ch = 2 x 8ch; 16 is the product maximum), and the 1440-byte payload budget can lower that. Per-flow ports must be even and in 1024-65534; legacy 5010/5012 are rejected and must migrate to 5004 with unique groups.",
+          "description": "Optional explicit flows. When omitted, groupBase derives the plan: for multicast, flow k uses group base + k on port 5004; for unicast, flow k uses base + 2k on the single destination. When present, 1-8 flows must carry contiguous channelOffset covering the layout exactly, with one unique destination per flow (two multicast flows may never share a group). Each flow carries 1-8 channels (16ch = 2 x 8ch; 16 is the product maximum), and the 1440-byte payload budget can lower that. Per-flow ports must be even and in 1024-65534.",
           "items": {
             "type": "object",
             "additionalProperties": false,
             "required": ["destIp", "channels"],
             "properties": {
               "destIp": {"type": "string", "description": "Explicit IPv4 unicast destination or class-D multicast group (224/4) of this flow. Required per flow: the sender rejects a flow without it; the web save path materializes the documented base+index allocation into the file before validation, so a saved config always shows every per-flow address."},
-              "port": {"type": "integer", "minimum": 0, "maximum": 65535, "default": 5004, "description": "UDP port of this flow. 0 selects the session basePort and the web save path materializes it. Multicast flows normally share basePort and differ by group; explicit rows may name another even port. FLP01 ports 5010/5012 should migrate to 5004 with unique groups."},
+              "port": {"type": "integer", "minimum": 0, "maximum": 65535, "default": 5004, "description": "UDP port of this flow. 0 selects the session basePort and the web save path materializes it. Multicast flows normally share basePort and differ by group; explicit rows may name another even port."},
               "channels": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Wire channels in this flow. AES67 media profile is 1-8 (sec 7.3 line 1556-1558); the 1440-byte payload budget can lower that. 16-channel layouts split as 2 x 8ch."},
               "channelOffset": {"type": "integer", "minimum": 0, "maximum": 15, "description": "First wire channel of this flow in the session-wide interleaved input (flow0=0, flow1=8 for 16ch)."},
               "payloadType": {"type": "integer", "minimum": 96, "maximum": 127, "description": "Omitted inherits the session-level payloadType."},
@@ -612,7 +612,7 @@
           "items": {"type": "integer", "minimum": 0, "maximum": 15}
         }
       },
-      "description": "AES67 RTP/L16/L24 transport only. Channel count, channel order and labels come from outputLayout and routing; no downmix happens here. The media profile is fixed: 48 kHz, 1/4 ms packet times, multicast TTL 32 and a per-session random SSRC; none of these are configurable."
+      "description": "AES67 RTP/L16/L24 transport only. Channel count, channel order and labels come from outputLayout and routing; no downmix happens here. The media rate is fixed at 48 kHz. The packet time is selectable between the 1 ms profile and the optional 4 ms row (ptimeUs); multicast TTL 32 and the per-session random SSRC are protocol-fixed and not configurable."
     },
     "unifiedSlotProfile": {
       "enum": ["standard", "dtsxHtCompact"],

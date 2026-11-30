@@ -32,7 +32,6 @@ const Config = extern struct {
     ptp_interface_ip: [4]u8,
     ptp_multicast_ip: [4]u8 = .{ 0, 0, 0, 0 },
     ptp_master_ip: [4]u8 = .{ 0, 0, 0, 0 },
-    ptp_gmid: [8]u8 = .{0} ** 8,
     ptp_event_port: u16 = 0,
     ptp_general_port: u16 = 0,
     ptp_local_event_port: u16 = 0,
@@ -62,7 +61,7 @@ const Config = extern struct {
     reserved3: [16]u8 = .{0} ** 16,
 };
 comptime {
-    if (@sizeOf(Config) != 168) @compileError("AES67 ABI Config mirror must stay 168 bytes");
+    if (@sizeOf(Config) != 160) @compileError("AES67 ABI Config mirror must stay 160 bytes");
 }
 
 const Event = extern struct { kind: u32, code: i32, detail: i32 };

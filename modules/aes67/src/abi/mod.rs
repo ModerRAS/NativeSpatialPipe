@@ -45,7 +45,7 @@ pub struct FlowV1 {
     pub reserved: [u8; 2],
 }
 
-/// Original 128-byte configuration. The trailing two bytes are reserved.
+/// Original configuration revision. The trailing two bytes are reserved.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct ConfigV1 {
@@ -61,7 +61,6 @@ pub struct ConfigV1 {
     pub ptp_interface_ip: [u8; 4],
     pub ptp_multicast_ip: [u8; 4],
     pub ptp_master_ip: [u8; 4],
-    pub ptp_gmid: [u8; 8],
     pub ptp_event_port: u16,
     pub ptp_general_port: u16,
     pub ptp_local_event_port: u16,
@@ -109,7 +108,7 @@ impl ConfigV2 {
     }
 }
 
-/// Third configuration revision (168 bytes). The 16 appended bytes are
+/// Third configuration revision. The 16 appended bytes are
 /// reserved: the sender follows an external grandmaster and never announces.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -374,7 +373,7 @@ unsafe fn config(raw: *const ConfigV1) -> Option<Config> {
     }
     let ptp = ptp::Config {
         domain: base.ptp_domain as u8,
-        pinned_gm: (base.ptp_gmid != [0; 8]).then_some(base.ptp_gmid),
+        pinned_gm: None,
         interface: ptp_interface,
         multicast,
         unicast_master: (!master.is_unspecified()).then_some(master),

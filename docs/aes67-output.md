@@ -65,18 +65,9 @@ The host delivers PCM in 480-frame (10 ms) blocks. That block is not an extra qu
 
 ### Compatibility
 
-This AES67 configuration has no released schema to preserve. The parser is strict and rejects keys that are not listed above, including the removed `flowMode`, `portPolicy`, `redundant`, `ringPackets`, `prebufferFrames`, `framesPerPacket`, top-level `destIp`/`port`, the PTP GM keys (`mode`, `priority1`, `priority2`, `announceTimeoutMs`, `gmCapable`, `gmUtcOffset`), and the former protocol knobs `sampleRate`, `ttl`, `ssrc`, `ptpGmid` and `ptp.timestamping` (plus per-flow `ttl`/`ssrc`). Regenerate the AES67 block with the current editor instead of carrying an earlier draft forward.
+This schema is the first released definition of the AES67 block; there is no earlier published form to stay compatible with. The parser is strict: any key that is not listed above rejects the document. The top-level `sampleRate` is still a valid key, shared with the other output backends, and must be 48000 whenever the backend is AES67; the media rate itself is not configurable per AES67 block.
 
 The old `aes67-diagnostics.json` and `aes67-sdp.txt` files are not written. Use the end-of-session log lines and the SDP carried by SAP.
-
-## Migration: FLP01 sender and N150 sinks
-
-The previous FLP01 sender carried 8ch flows on ports 5010/5012. AES67 uses one shared RTP port and unique groups, so migrate as follows:
-
-1. Keep the existing groups (for example 239.69.16.150 and 239.69.16.151).
-2. Set both flow ports to 5004 and remove the 5010/5012 entries. The sender accepts any even per-flow port, but 5004 with unique groups is the AES67 convention the web editor enforces.
-3. Recreate the N150 sinks from the SDP carried by the SAP announcement. The sender does not write an SDP file.
-4. Verify with RTP captures that both flows use 5004 and different group addresses, and that `/api/sink/status/N` shows receiving with no payload-type errors.
 
 ## PTP behavior
 

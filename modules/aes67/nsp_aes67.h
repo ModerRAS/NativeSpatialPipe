@@ -49,7 +49,7 @@ typedef struct NspAes67Flow {
 typedef struct NspAes67Config {
     uint32_t struct_size, channels, sample_rate, buffer_ms, prebuffer_ms;
     uint32_t timestamping, lock_timeout_ms, loss_timeout_ms, ptp_domain;
-    uint8_t ptp_interface_ip[4], ptp_multicast_ip[4], ptp_master_ip[4], ptp_gmid[8];
+    uint8_t ptp_interface_ip[4], ptp_multicast_ip[4], ptp_master_ip[4];
     uint16_t ptp_event_port, ptp_general_port, ptp_local_event_port, ptp_local_general_port;
     uint8_t sap, default_ttl;
     uint16_t default_port;

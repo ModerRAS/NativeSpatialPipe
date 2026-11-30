@@ -86,7 +86,6 @@ fn config_base() -> ConfigV1 {
         ptp_interface_ip: IP.octets(),
         ptp_master_ip: IP.octets(),
         ptp_domain: 19,
-        ptp_gmid: GM,
         default_dest_ip: IP.octets(),
         default_src_interface_ip: IP.octets(),
         default_ttl: DEFAULT_TTL,
@@ -611,9 +610,9 @@ fn hardware_partial_init_and_start_timeout_release_all_local_ports() {
 #[test]
 fn abi_layout_and_default_flow_plan() {
     assert_eq!(mem::size_of::<FlowV1>(), 24);
-    assert_eq!(mem::size_of::<ConfigV1>(), 128);
-    assert_eq!(mem::size_of::<ConfigV2>(), 152);
-    assert_eq!(mem::offset_of!(ConfigV1, flows), 88);
+    assert_eq!(mem::size_of::<ConfigV1>(), 120);
+    assert_eq!(mem::size_of::<ConfigV2>(), 144);
+    assert_eq!(mem::offset_of!(ConfigV1, flows), 80);
     assert_eq!(mem::size_of::<Counters>(), 80);
     assert_eq!(mem::size_of::<Event>(), 12);
     let mut raw = config_base();
@@ -735,7 +734,6 @@ fn auto_config(channels: u32, rate: u32, ptime: u32, depth: u8) -> ConfigV2 {
     v2.base.ptp_interface_ip = IP.octets();
     v2.base.ptp_master_ip = IP.octets();
     v2.base.ptp_domain = 19;
-    v2.base.ptp_gmid = GM;
     v2.base.default_port = 5004;
     v2.base.default_ttl = 32;
     v2.base.default_dest_ip = [0; 4];
@@ -954,7 +952,7 @@ fn windows_product_dll_exports_and_loads() {
     }
 #[test]
 fn appended_abi_revision_is_reserved_and_reports_slave_only() {
-    assert_eq!(mem::size_of::<ConfigV3>(), 168);
+    assert_eq!(mem::size_of::<ConfigV3>(), 160);
     let mut v3 = ConfigV3 {
         ..ConfigV3::default()
     };

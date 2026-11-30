@@ -138,6 +138,12 @@ pub enum TimestampMode {
     Software = 1,
     Hardware = 2,
 }
+// The Zig shim passes the discriminant as a plain u32 (aes67_module.zig
+// abi_timestamping_software); keep these values pinned at compile time.
+const _: () = assert!(TimestampMode::Auto as u32 == 0);
+const _: () = assert!(TimestampMode::Software as u32 == 1);
+const _: () = assert!(TimestampMode::Hardware as u32 == 2);
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unavailable;

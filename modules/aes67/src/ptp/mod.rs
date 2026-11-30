@@ -143,6 +143,8 @@ impl Source {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub domain: u8,
+    /// Test seam: pins the follower to a fixed grandmaster. The ABI never sets
+    /// this, so production always runs with `None`.
     pub pinned_gm: Option<ClockId>,
     pub interface: Ipv4Addr,
     pub multicast: Ipv4Addr,

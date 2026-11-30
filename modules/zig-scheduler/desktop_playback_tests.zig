@@ -334,7 +334,7 @@ test "AES67 requires the fixed 48 kHz renderer rate" {
         .sampleRate = 96000,
         .aes67 = .{ .srcInterfaceIp = "192.168.50.1", .flows = &.{.{ .destIp = "192.168.50.20", .channels = 8 }} },
     };
-    try std.testing.expectError(error.Aes67SampleRateMismatch, value.validate());
+    try std.testing.expectError(error.Aes67Requires48000, value.validate());
     value.sampleRate = 48000;
     try value.validate();
 }

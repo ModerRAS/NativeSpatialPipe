@@ -291,7 +291,7 @@ pub const Config = struct {
             if(self.aes67==null)return error.Aes67ConfigRequired;
             // AES67 media is fixed at 48 kHz (AES67 mandatory; the renderer
             // path does not resample), so the renderer rate must match it.
-            if(self.sampleRate!=48000)return error.Aes67SampleRateMismatch;
+            if(self.sampleRate!=48000)return error.Aes67Requires48000;
             if (std.mem.eql(u8, self.sourcePolicy, "active")) return error.Aes67RequiresFixedOrUnifiedSource;
         } else if(wasapi) {
             const settings=self.wasapi orelse return error.WasapiConfigRequired;
