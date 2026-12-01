@@ -529,7 +529,7 @@
           "type": "integer",
           "enum": [1000, 4000],
           "default": 1000,
-          "description": "Packet time in microseconds: the 1 ms media profile (48 samples) or the optional 4 ms row (192 samples at 48 kHz), AES67-2023 Table 2."
+          "description": "Packet time in microseconds: the 1 ms media profile (48 samples) or the optional 4 ms row (192 samples at 48 kHz), AES67-2023 Table 2. The 1440-byte RTP payload budget bounds each flow: at 4 ms with L24 (192 samples x 3 bytes) a flow carries at most two channels, so a wider layout is split into several flows or planned automatically from groupBase; an explicit flow over the budget is rejected with InvalidAes67FlowChannels."
         },
         "codec": {
           "enum": ["L16", "L24"],
